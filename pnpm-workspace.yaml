@@ -1,0 +1,6 @@
+# Allow native dependencies; the unpacked smoke target does not use Squirrel.
+allowBuilds:
+  better-sqlite3: true
+  electron: true
+  electron-winstaller: false
+  node-pty: true

@@ -1,0 +1,304 @@
+﻿import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, type IpcMainInvokeEvent } from 'electron'
+import log from 'electron-log/main'
+import { CLEAR_LOGS_CHANNEL, DIAGNOSTICS_CHANNEL, LOGS_CHANNEL, type Diagnostics } from '../shared/diagnostics'
+import { CLAUDE_CHANNELS, CODEX_CHANNELS, CODEX_SANDBOX_CHANNELS, MAX_PROMPT } from '../shared/chat'
+import { isThemeMode, THEME_CHANNELS } from '../shared/appearance'
+import { ClaudeWorkspace } from './claude'
+import { CodexWorkspace } from './codex'
+import { SessionStore } from './session-store'
+import { clearAuditLog, configureAuditLog, pruneAuditLog } from './audit-log'
+import { probeCli } from './cli'
+import { openDatabase, SCHEMA_VERSION } from './database'
+import { checkGitConnection, commitGitChanges, getGitConfig, getGitStatus, listWorkspaceFiles, readWorkspaceFile, saveGitConfig, stageGitFiles, writeWorkspaceFile } from './workspace-tools'
+import { workspaceChannels } from '../shared/workspace'
+
+let window: BrowserWindow | null = null
+let claude: ClaudeWorkspace | undefined
+let codex: CodexWorkspace | undefined
+let database: ReturnType<typeof openDatabase> | undefined
+let auditCleanupTimer: NodeJS.Timeout | undefined
+const mainDirectory = dirname(fileURLToPath(import.meta.url))
+const rendererFile = join(mainDirectory, '../renderer/index.html')
+const devUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
+const rendererUrl = devUrl ? new URL(devUrl).href : pathToFileURL(rendererFile).href
+if (devUrl && (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(devUrl).hostname) || !/^https?:/.test(devUrl))) {
+  throw new Error('Renderer development URL must use HTTP(S) on loopback')
+}
+const userDataOverride = app.commandLine.getSwitchValue('user-data-dir')
+if (isAbsolute(userDataOverride)) {
+  mkdirSync(userDataOverride, { recursive: true })
+  app.setPath('userData', userDataOverride)
+  app.setPath('sessionData', userDataOverride)
+}
+
+function assertSender(event: IpcMainInvokeEvent, validArgs: boolean, name: string) {
+  const contents = window?.webContents
+  const frame = event.senderFrame
+  if (!validArgs || !contents || event.sender !== contents || !frame || frame !== contents.mainFrame || frame.url !== rendererUrl) {
+    throw new Error(`Invalid ${name} request`)
+  }
+}
+
+const hasTitleOverlay = process.platform === 'win32' || process.platform === 'linux'
+
+function windowPalette() {
+  // Match the canvas and text colors in the renderer's two schemes.
+  return nativeTheme.shouldUseDarkColors
+    ? { color: '#1c1d20', symbolColor: '#f2f2f5' }
+    : { color: '#f7f8fa', symbolColor: '#22242a' }
+}
+
+function syncWindowAppearance() {
+  if (!window || window.isDestroyed()) return
+  const palette = windowPalette()
+  window.setBackgroundColor(palette.color)
+  if (hasTitleOverlay) window.setTitleBarOverlay(palette)
+}
+
+function registerAppearanceHandlers() {
+  const file = join(app.getPath('userData'), 'appearance.json')
+  try {
+    const preference = JSON.parse(readFileSync(file, 'utf8'))
+    if (isThemeMode(preference?.theme)) nativeTheme.themeSource = preference.theme
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('Appearance preferences could not be read')
+  }
+  nativeTheme.on('updated', syncWindowAppearance)
+  ipcMain.handle(THEME_CHANNELS.read, (event, ...args: unknown[]) => {
+    assertSender(event, args.length === 0, 'appearance')
+    return nativeTheme.themeSource
+  })
+  ipcMain.handle(THEME_CHANNELS.set, (event, ...args: unknown[]) => {
+    const [mode] = args
+    assertSender(event, args.length === 1 && isThemeMode(mode), 'appearance')
+    if (!isThemeMode(mode)) throw new Error('Invalid theme mode')
+    const temporary = file + '.tmp'
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(temporary, JSON.stringify({ theme: mode }), 'utf8')
+    renameSync(temporary, file)
+    nativeTheme.themeSource = mode
+    syncWindowAppearance()
+    return mode
+  })
+}
+
+function createWindow() {
+  const palette = windowPalette()
+  const current = new BrowserWindow({
+    title: 'ForgeDesk', width: 1050, height: 700, minWidth: 600, minHeight: 540,
+    backgroundColor: palette.color, autoHideMenuBar: true, show: false,
+    ...(hasTitleOverlay ? { titleBarStyle: 'hidden', titleBarOverlay: { ...palette, height: 36 } } : {}),
+    webPreferences: {
+      preload: join(mainDirectory, '../preload/index.cjs'),
+      nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true,
+    },
+  })
+  window = current
+  current.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  current.webContents.on('will-navigate', (event) => event.preventDefault())
+  current.webContents.on('will-frame-navigate', (event) => event.preventDefault())
+  current.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+  current.webContents.session.setPermissionCheckHandler(() => false)
+  current.once('ready-to-show', () => current.show())
+  current.once('closed', () => { if (window === current) window = null })
+  const page = devUrl ? current.loadURL(rendererUrl) : current.loadFile(rendererFile)
+  void page.catch(() => log.error('Renderer startup failed'))
+}
+
+async function confirmClaudeDirectory(cwd: string) {
+  if (!window || window.isDestroyed()) return false
+  const result = await dialog.showMessageBox(window, {
+    type: 'warning', title: 'Claude Code', message: 'Trust this workspace?',
+    detail: cwd + '\n\nClaude may run commands in this project according to the local configuration.',
+    buttons: ['Cancel', 'Trust and continue'], defaultId: 0, cancelId: 0, noLink: true,
+  })
+  return result.response === 1
+}
+
+function registerChatHandlers(name: 'Codex' | 'Claude', channels: typeof CODEX_CHANNELS | typeof CLAUDE_CHANNELS) {
+  const workspace = (event: IpcMainInvokeEvent, validArgs: boolean, readOnly = false) => {
+    assertSender(event, validArgs, name)
+    const [current, other] = name === 'Codex' ? [codex, claude] : [claude, codex]
+    if (!readOnly && other?.busy) throw new Error('Wait for the other assistant to finish first')
+    if (!current) throw new Error('Local database unavailable; cannot open sessions')
+    return current
+  }
+  const uuid = (value: unknown): value is string =>
+    typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value)
+  ipcMain.handle(channels.snapshot, (event, ...args: unknown[]) => {
+    const [after] = args
+    return workspace(event, args.length === 0 || (args.length === 1 && Number.isSafeInteger(after) && (after as number) >= 0), true)
+      .snapshot(after as number | undefined)
+  })
+  ipcMain.handle(channels.create, (event, ...args: unknown[]) => {
+    const current = window
+    return workspace(event, args.length === 0).create(async () => {
+      if (!current || current.isDestroyed()) return
+      const result = await dialog.showOpenDialog(current, { title: `閫夋嫨 ${name} 宸ヤ綔鐩綍`, properties: ['openDirectory'] })
+      return result.canceled ? undefined : result.filePaths[0]
+    })
+  })
+  ipcMain.handle(channels.resume, (event, ...args: unknown[]) => {
+    const [id] = args
+    return workspace(event, args.length === 1 && uuid(id)).resume(id as string)
+  })
+  ipcMain.handle(channels.send, (event, ...args: unknown[]) => {
+    const [text, rawSelection] = args
+    const selection = rawSelection === undefined ? undefined : rawSelection
+    const validSelection = selection === undefined || (selection !== null && typeof selection === 'object' &&
+      typeof (selection as { model?: unknown }).model === 'string' && (selection as { model: string }).model.length <= 100 &&
+      typeof (selection as { effort?: unknown }).effort === 'string' && (selection as { effort: string }).effort.length <= 32 &&
+      ((selection as { approvalMode?: unknown }).approvalMode === undefined ||
+        ['on-request', 'never', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions'].includes((selection as { approvalMode: string }).approvalMode)))
+    return workspace(event, (args.length === 1 || args.length === 2) && validSelection && typeof text === 'string' && text.length <= MAX_PROMPT && text.trim().length > 0)
+      .send(text as string, selection as import('../shared/chat').ModelSelection | undefined)
+  })
+  ipcMain.handle(channels.decide, (event, ...args: unknown[]) => {
+    const [token, decision] = args
+    const current = workspace(event, args.length === 2 && uuid(token) && (decision === 'accept' || decision === 'decline' || decision === 'cancel'))
+    return current.decide(token as string, decision as 'accept' | 'decline' | 'cancel')
+  })
+  ipcMain.handle(channels.interrupt, (event, ...args: unknown[]) => workspace(event, args.length === 0).interrupt())
+  ipcMain.handle(channels.renameSession, (event, ...args: unknown[]) => {
+    const [id, title] = args
+    if (typeof title !== 'string' || title.trim().length < 1 || title.trim().length > 80) throw new Error('Title must be between 1 and 80 characters')
+    workspace(event, args.length === 2 && uuid(id) && title.trim() === title && !/[\u0000-\u001f\u007f]/.test(title))
+      .renameSession(id as string, title as string)
+  })
+  ipcMain.handle(channels.deleteSession, (event, ...args: unknown[]) => {
+    const [id] = args
+    workspace(event, args.length === 1 && uuid(id)).deleteSession(id as string)
+  })
+}
+
+function registerWorkspaceHandlers(kind: 'codex' | 'claude') {
+  const channels = workspaceChannels(kind)
+  const getRoot = (event: IpcMainInvokeEvent, validArgs: boolean, write = false) => {
+    assertSender(event, validArgs, 'workspace tools')
+    const current = kind === 'codex' ? codex : claude
+    const other = kind === 'codex' ? claude : codex
+    if (!current?.selectedCwd) throw new Error('Select a workspace first')
+    if (write && (current.busy || other?.busy)) throw new Error('Wait for the active assistant task to finish before editing or committing')
+    return current.selectedCwd
+  }
+  ipcMain.handle(channels.list, (event, ...args: unknown[]) => {
+    const [path] = args
+    return listWorkspaceFiles(getRoot(event, args.length === 0 || (args.length === 1 && typeof path === 'string' && path.length <= 4096)), path as string | undefined)
+  })
+  ipcMain.handle(channels.read, (event, ...args: unknown[]) => {
+    const [path] = args
+    return readWorkspaceFile(getRoot(event, args.length === 1 && typeof path === 'string' && path.length > 0 && path.length <= 4096), path as string)
+  })
+  ipcMain.handle(channels.write, (event, ...args: unknown[]) => {
+    const [path, content] = args
+    return writeWorkspaceFile(getRoot(event, args.length === 2 && typeof path === 'string' && path.length > 0 && path.length <= 4096 && typeof content === 'string'), path as string, content as string)
+  })
+  ipcMain.handle(channels.gitStatus, (event, ...args: unknown[]) => getGitStatus(getRoot(event, args.length === 0)))
+  ipcMain.handle(channels.gitStage, (event, ...args: unknown[]) => {
+    const [paths] = args
+    return stageGitFiles(getRoot(event, args.length === 1 && Array.isArray(paths) && paths.length <= 500 && paths.every(path => typeof path === 'string' && path.length <= 4096), true), paths as string[])
+  })
+  ipcMain.handle(channels.gitCommit, (event, ...args: unknown[]) => {
+    const [message] = args
+    return commitGitChanges(getRoot(event, args.length === 1 && typeof message === 'string' && message.length <= 200, true), message as string)
+  })
+  ipcMain.handle(channels.gitConfig, async (event, ...args: unknown[]) => {
+    const root = getRoot(event, args.length === 0)
+    const proxy = await session.defaultSession.resolveProxy('https://github.com')
+    return getGitConfig(root, proxy)
+  })
+  ipcMain.handle(channels.saveGitConfig, async (event, ...args: unknown[]) => {
+    const [config] = args
+    if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Invalid Git repository settings')
+    const value = config as { remoteUrl?: unknown; userName?: unknown; userEmail?: unknown; useSystemProxy?: unknown }
+    const valid = args.length === 1 && typeof value.remoteUrl === 'string' && value.remoteUrl.length <= 2048 && typeof value.userName === 'string' && value.userName.length <= 2048 && typeof value.userEmail === 'string' && value.userEmail.length <= 2048 && typeof value.useSystemProxy === 'boolean'
+    const root = getRoot(event, valid, true)
+    const proxy = await session.defaultSession.resolveProxy('https://github.com')
+    return saveGitConfig(root, value as import('../shared/workspace').GitConfigInput, proxy)
+  })
+  ipcMain.handle(channels.checkGitConnection, async (event, ...args: unknown[]) => {
+    const [remoteUrl, useSystemProxy] = args
+    const root = getRoot(event, args.length === 2 && typeof remoteUrl === 'string' && remoteUrl.length <= 2048 && typeof useSystemProxy === 'boolean')
+    const remoteForProxy = (remoteUrl as string).trim() || (await getGitConfig(root)).remoteUrl
+    const proxy = useSystemProxy && /^https?:\/\//i.test(remoteForProxy) ? await session.defaultSession.resolveProxy(remoteForProxy) : ''
+    return checkGitConnection(root, remoteUrl as string, useSystemProxy as boolean, proxy)
+  })
+}
+if (!app.requestSingleInstanceLock()) app.quit()
+else void app.whenReady().then(() => {
+  log.transports.file.maxSize = 1024 * 1024
+  log.transports.file.level = 'info'
+  configureAuditLog(join(app.getPath('userData'), 'logs', 'events.jsonl'))
+  auditCleanupTimer = setInterval(pruneAuditLog, 60 * 60 * 1000)
+  log.info('ForgeDesk starting', { version: app.getVersion(), platform: process.platform, packaged: app.isPackaged })
+  process.on('uncaughtException', error => log.error('Uncaught main-process exception', error))
+  process.on('unhandledRejection', error => log.error('Unhandled main-process rejection', error))
+  try {
+    mkdirSync(app.getPath('userData'), { recursive: true })
+    database = openDatabase(join(app.getPath('userData'), 'forgedesk.sqlite3'))
+    codex = new CodexWorkspace(new SessionStore(database, 'codex'), app.getVersion())
+    claude = new ClaudeWorkspace(new SessionStore(database, 'claude'), confirmClaudeDirectory)
+    log.info('SQLite ready; schema', SCHEMA_VERSION)
+  } catch {
+    log.error('SQLite initialization failed')
+  }
+  ipcMain.handle(DIAGNOSTICS_CHANNEL, async (event, ...args: unknown[]): Promise<Diagnostics> => {
+    assertSender(event, args.length === 0, 'diagnostics')
+    const agents = await Promise.all([probeCli('codex'), probeCli('claude')])
+    return {
+      appVersion: app.getVersion(),
+      database: codex ? { status: 'ready', schemaVersion: SCHEMA_VERSION } : { status: 'error' },
+      agents,
+    }
+  })
+  ipcMain.handle(LOGS_CHANNEL, (event, ...args: unknown[]) => {
+    assertSender(event, args.length === 0, 'application logs')
+    pruneAuditLog()
+    const path = join(app.getPath('userData'), 'logs', 'events.jsonl')
+    let events: import('../shared/diagnostics').ApplicationLogEvent[] = []
+    try {
+      const content = readFileSync(path, 'utf8').slice(-1024 * 1024)
+      events = content.split(/\r?\n/).filter(Boolean).flatMap(line => {
+        try { const value = JSON.parse(line); return value && typeof value.id === 'string' && typeof value.action === 'string' ? [value] : [] }
+        catch { return [] }
+      }).slice(-500).reverse()
+    } catch { /* No audit events have been written yet. */ }
+    return { path, events }
+  })
+  ipcMain.handle(CLEAR_LOGS_CHANNEL, (event, ...args: unknown[]) => {
+    assertSender(event, args.length === 0, 'clear application logs')
+    if (!clearAuditLog()) throw new Error('Could not clear the application logs')
+  })
+  registerChatHandlers('Codex', CODEX_CHANNELS)
+  registerChatHandlers('Claude', CLAUDE_CHANNELS)
+  registerWorkspaceHandlers('codex')
+  registerWorkspaceHandlers('claude')
+  for (const [name, channel] of Object.entries(CODEX_SANDBOX_CHANNELS)) {
+    ipcMain.handle(channel, (event, ...args: unknown[]) => {
+      assertSender(event, args.length === 0, 'Codex sandbox')
+      if (!codex) throw new Error('Local database unavailable')
+      if (claude?.busy) throw new Error('Wait for Claude to finish before continuing')
+      return name === 'check' ? codex.checkSandbox() : codex.configureSandbox()
+    })
+  }
+  registerAppearanceHandlers()
+  createWindow()
+})
+
+app.on('will-quit', () => {
+  if (auditCleanupTimer) clearInterval(auditCleanupTimer)
+  claude?.stop()
+  codex?.stop()
+  database?.close()
+})
+
+app.on('window-all-closed', () => app.quit())
+
+
+
+
+
+

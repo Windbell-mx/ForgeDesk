@@ -1,0 +1,25 @@
+import { resolve } from 'node:path'
+import tailwindcss from '@tailwindcss/vite'
+import react from '@vitejs/plugin-react'
+import { defineConfig } from 'electron-vite'
+
+export default defineConfig({
+  main: { build: { rollupOptions: { input: resolve('src/main/index.ts') } } },
+  preload: {
+    build: { rollupOptions: { input: resolve('src/preload/index.ts'), output: { format: 'cjs', entryFileNames: 'index.cjs' } } },
+  },
+  renderer: {
+    root: 'src/renderer',
+    build: { minify: true },
+    plugins: [react(), tailwindcss(), {
+      name: 'forgedesk-renderer-csp',
+      apply: 'build',
+      transformIndexHtml: () => [{
+        tag: 'meta', injectTo: 'head-prepend', attrs: {
+          'http-equiv': 'Content-Security-Policy',
+          content: "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'",
+        },
+      }],
+    }],
+  },
+})

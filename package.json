@@ -1,0 +1,45 @@
+{
+  "name": "forgedesk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A local-first Windows workspace for agent CLIs",
+  "author": "ForgeDesk",
+  "type": "module",
+  "main": "out/main/index.js",
+  "packageManager": "pnpm@12.26.0",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "tsc --noEmit && electron-vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "bootstrap:electron": "install-electron",
+    "dist:smoke": "pnpm run build && electron-builder --dir --win --x64",
+    "test:smoke": "playwright test"
+  },
+  "dependencies": {
+    "better-sqlite3": "13.2.0",
+    "electron-log": "5.4.4",
+    "node-pty": "1.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zustand": "5.1.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/better-sqlite3": "^7.6.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "electron-vite": "6.0.0",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}
