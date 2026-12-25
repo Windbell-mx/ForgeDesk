@@ -1,6 +1,25 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import type { TimelineItem } from '../shared/chat'
 import { ForgeMark, Icon } from './icons'
+
+export function CopyButton({ text, label }: { text: string; label: string }) {
+  const [result, setResult] = useState<{ text: string; ok: boolean } | null>(null)
+  useEffect(() => {
+    if (!result) return
+    const timer = setTimeout(() => setResult(null), 1800)
+    return () => clearTimeout(timer)
+  }, [result])
+
+  if (!text) return null
+  const feedback = result?.text === text ? result : null
+  return <button type="button" className="copy-button" aria-label={label} title={label} onClick={async () => {
+    try { await window.forgeDesk.copyText(text); setResult({ text, ok: true }) }
+    catch { setResult({ text, ok: false }) }
+  }}>
+    <Icon name={feedback?.ok ? 'checks' : 'copy'} size={14} />
+    <span aria-live="polite">{feedback ? (feedback.ok ? '已复制' : '复制失败') : '复制'}</span>
+  </button>
+}
 
 // Keep model output inert. Fenced code is presented as text, not injected as HTML.
 function ReplyText({ text }: { text: string }) {
@@ -23,7 +42,8 @@ function ReplyText({ text }: { text: string }) {
   }
   flush()
   return <>{blocks.map((block, index) => block.language ? <div className="code-block" key={index}>
-    <div className="code-caption">{block.language}</div><pre><code>{block.text}</code></pre>
+    <div className="code-caption"><span>{block.language}</span><CopyButton text={block.text} label="复制代码" /></div>
+    <pre><code>{block.text}</code></pre>
   </div> : <div className="message-text" key={index}>{block.text}</div>)}</>
 }
 
@@ -46,16 +66,19 @@ export function ChatMessage({ item, name, approval }: { item: TimelineItem; name
     if (approval) return <div className="command-approval">{approval}</div>
     return <details className="tool-event command-event" data-testid="command-event" open={item.status === 'inProgress' ? true : undefined}>
       <summary><Icon name="terminal" size={16} /><span title={line || item.title}>{line || item.title}</span>{status && <small>{status}</small>}<Icon name="chevron" size={14} /></summary>
-      <div className="code-caption">命令</div><pre><code>{line || 'CLI 未提供命令原文。'}</code></pre>
+      <div className="code-caption">命令<CopyButton text={line ?? ''} label="复制命令" /></div>
+      <pre><code>{line || 'CLI 未提供命令原文。'}</code></pre>
       {cwd && <div className="code-caption">工作目录：{cwd}</div>}
       {exitCode !== undefined && <div className="code-caption">退出码：{exitCode}</div>}
-      <div className="code-caption">输出</div><pre aria-live="off">{item.text || (item.status === 'inProgress' || item.status === 'starting' ? '等待 CLI 输出…' : '没有输出。')}</pre>
+      <div className="code-caption">输出<CopyButton text={item.text} label="复制输出" /></div>
+      <pre aria-live="off">{item.text || (item.status === 'inProgress' || item.status === 'starting' ? '等待 CLI 输出…' : '没有输出。')}</pre>
     </details>
   }
   const icon = item.kind === 'files' || item.kind === 'diff' ? 'code' : 'checks'
   const status = item.status === 'inProgress' ? '进行中' : item.status === 'failed' ? '失败' : undefined
   return <details className="tool-event">
     <summary><Icon name={icon} size={16} /><span title={item.title}>{item.title}</span>{status && <small>{status}</small>}<Icon name="chevron" size={14} /></summary>
+    {item.text && <div className="code-caption">内容<CopyButton text={item.text} label="复制内容" /></div>}
     <pre>{item.text || '没有额外输出。'}</pre>
   </details>
 }

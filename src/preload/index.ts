@@ -1,5 +1,5 @@
 ﻿import { contextBridge, ipcRenderer } from 'electron'
-import { CLEAR_LOGS_CHANNEL, DIAGNOSTICS_CHANNEL, LOGS_CHANNEL, type ForgeDeskApi } from '../shared/diagnostics'
+import { CLEAR_LOGS_CHANNEL, COPY_TEXT_CHANNEL, DIAGNOSTICS_CHANNEL, LOGS_CHANNEL, type ForgeDeskApi } from '../shared/diagnostics'
 import { THEME_CHANNELS } from '../shared/appearance'
 import { workspaceChannels } from '../shared/workspace'
 
@@ -8,6 +8,7 @@ import { CLAUDE_CHANNELS, CODEX_CHANNELS, CODEX_SANDBOX_CHANNELS, type ChatApi }
 function chatApi(channels: typeof CLAUDE_CHANNELS | typeof CODEX_CHANNELS, workspace: ReturnType<typeof workspaceChannels>): ChatApi {
   return {
     workspace: {
+      openTerminal: () => ipcRenderer.invoke(workspace.openTerminal),
       list: (path) => path === undefined ? ipcRenderer.invoke(workspace.list) : ipcRenderer.invoke(workspace.list, path),
       read: (path) => ipcRenderer.invoke(workspace.read, path),
       write: (path, content) => ipcRenderer.invoke(workspace.write, path, content),
@@ -30,6 +31,7 @@ function chatApi(channels: typeof CLAUDE_CHANNELS | typeof CODEX_CHANNELS, works
 }
 
 const api: ForgeDeskApi = {
+  copyText: text => ipcRenderer.invoke(COPY_TEXT_CHANNEL, text),
   appearance: {
     read: () => ipcRenderer.invoke(THEME_CHANNELS.read),
     set: (mode) => ipcRenderer.invoke(THEME_CHANNELS.set, mode),

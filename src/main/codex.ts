@@ -122,7 +122,7 @@ export class CodexWorkspace {
 
   async create(pickDirectory: () => Promise<string | undefined>) {
     await this.exclusive(async () => {
-      const input = this.selected?.cwd ?? await pickDirectory()
+      const input = await pickDirectory()
       if (!input || this.stopped) return
       const cwd = await this.directory(input)
       const peer = await this.connect()

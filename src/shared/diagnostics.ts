@@ -4,6 +4,7 @@ import type { AppearanceApi } from './appearance'
 export const DIAGNOSTICS_CHANNEL = 'forgedesk:diagnostics:read'
 export const LOGS_CHANNEL = 'forgedesk:diagnostics:logs'
 export const CLEAR_LOGS_CHANNEL = 'forgedesk:diagnostics:clear-logs'
+export const COPY_TEXT_CHANNEL = 'forgedesk:clipboard:write-text'
 
 export interface ApplicationLogEvent { id: string; time: string; category: 'session' | 'request' | 'command'; agent?: 'codex' | 'claude'; action: string; sessionId?: string; sessionTitle?: string; executionId?: string; details?: Record<string, string | number | boolean | null> }
 export interface ApplicationLogs { path: string; events: ApplicationLogEvent[] }
@@ -21,6 +22,7 @@ export interface Diagnostics {
 }
 
 export interface ForgeDeskApi {
+  copyText: (text: string) => Promise<void>
   appearance: AppearanceApi
   codex: ChatApi
   codexSandbox?: CodexSandboxApi

@@ -1,0 +1,7 @@
+{"type":"system","subtype":"init","session_id":"353ed827-1d88-482f-932e-51d8eba0cd06"}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"你好"}}}
+{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hidden reasoning"}}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"你好，世界"},{"type":"tool_use","id":"tool_1","name":"Read","input":{"file_path":"hidden tool input"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_1","content":"hidden tool output"}]}}
+{"type":"assistant","message":{"content":[{"type":"text","text":"任务完成"}]}}
+{"type":"result","subtype":"success","is_error":false,"session_id":"353ed827-1d88-482f-932e-51d8eba0cd06","result":"任务完成","permission_denials":[{"tool_name":"Edit"}]}

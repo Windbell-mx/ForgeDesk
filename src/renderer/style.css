@@ -177,6 +177,13 @@ pre { padding: 14px 16px; overflow: auto; background: var(--code); color: var(--
 .code-block, .tool-event[open] { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .code-caption, .tool-event summary { font-size: 13px; color: var(--muted); }
 .code-caption, .tool-event[open] summary { padding: 7px 14px; background: var(--panel); }
+.code-caption { display: flex; align-items: center; gap: 8px; }
+.code-caption > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.copy-button {
+  display: inline-flex; flex: none; align-items: center; gap: 5px; margin: -2px -5px -2px auto;
+  padding: 3px 7px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--muted);
+}
+.copy-button:hover { background: var(--hover); color: var(--text); }
 .tool-event summary { list-style: none; padding: 4px 0; }
 .tool-event summary:hover { color: var(--text); }
 .tool-event[open] summary > svg:last-child { transform: rotate(90deg); }
@@ -381,7 +388,6 @@ button.workspace-chip { cursor: pointer; }
 .center-tabs button:hover { background: var(--hover); color: var(--text); }
 .center-tabs button.is-active { color: var(--accent); }
 .center-tabs button.is-active::after { position: absolute; right: 10px; bottom: -1px; left: 10px; height: 2px; background: var(--accent); content: ''; }
-.workspace-toggle { margin-left: 8px; }
 .workspace-toggle.is-active { color: var(--accent); background: var(--accent-fill); }
 .workspace-center { grid-row: 3; grid-column: 1; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
 .workspace-center.is-hidden, .conversation-body.is-hidden { display: none; }

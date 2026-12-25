@@ -151,7 +151,7 @@ export class ClaudeWorkspace {
 
   create(pickDirectory: () => Promise<string | undefined>) {
     return this.exclusive(async () => {
-      const input = this.selected?.cwd ?? await pickDirectory()
+      const input = await pickDirectory()
       if (input) await this.select(input)
     })
   }

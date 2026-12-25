@@ -1,9 +1,9 @@
-﻿import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, type IpcMainInvokeEvent } from 'electron'
 import log from 'electron-log/main'
-import { CLEAR_LOGS_CHANNEL, DIAGNOSTICS_CHANNEL, LOGS_CHANNEL, type Diagnostics } from '../shared/diagnostics'
+import { CLEAR_LOGS_CHANNEL, COPY_TEXT_CHANNEL, DIAGNOSTICS_CHANNEL, LOGS_CHANNEL, type Diagnostics } from '../shared/diagnostics'
 import { CLAUDE_CHANNELS, CODEX_CHANNELS, CODEX_SANDBOX_CHANNELS, MAX_PROMPT } from '../shared/chat'
 import { isThemeMode, THEME_CHANNELS } from '../shared/appearance'
 import { ClaudeWorkspace } from './claude'
@@ -12,7 +12,7 @@ import { SessionStore } from './session-store'
 import { clearAuditLog, configureAuditLog, pruneAuditLog } from './audit-log'
 import { probeCli } from './cli'
 import { openDatabase, SCHEMA_VERSION } from './database'
-import { checkGitConnection, commitGitChanges, getGitConfig, getGitStatus, listWorkspaceFiles, readWorkspaceFile, saveGitConfig, stageGitFiles, writeWorkspaceFile } from './workspace-tools'
+import { checkGitConnection, commitGitChanges, getGitConfig, getGitStatus, listWorkspaceFiles, openWorkspaceTerminal, readWorkspaceFile, saveGitConfig, stageGitFiles, writeWorkspaceFile } from './workspace-tools'
 import { workspaceChannels } from '../shared/workspace'
 
 let window: BrowserWindow | null = null
@@ -135,9 +135,12 @@ function registerChatHandlers(name: 'Codex' | 'Claude', channels: typeof CODEX_C
   })
   ipcMain.handle(channels.create, (event, ...args: unknown[]) => {
     const current = window
-    return workspace(event, args.length === 0).create(async () => {
+    const active = workspace(event, args.length === 0)
+    return active.create(async () => {
       if (!current || current.isDestroyed()) return
-      const result = await dialog.showOpenDialog(current, { title: `閫夋嫨 ${name} 宸ヤ綔鐩綍`, properties: ['openDirectory'] })
+      const result = await dialog.showOpenDialog(current, {
+        title: `选择 ${name} 工作目录`, defaultPath: active.selectedCwd, properties: ['openDirectory'],
+      })
       return result.canceled ? undefined : result.filePaths[0]
     })
   })
@@ -184,6 +187,9 @@ function registerWorkspaceHandlers(kind: 'codex' | 'claude') {
     if (write && (current.busy || other?.busy)) throw new Error('Wait for the active assistant task to finish before editing or committing')
     return current.selectedCwd
   }
+  ipcMain.handle(channels.openTerminal, (event, ...args: unknown[]) => {
+    return openWorkspaceTerminal(getRoot(event, args.length === 0))
+  })
   ipcMain.handle(channels.list, (event, ...args: unknown[]) => {
     const [path] = args
     return listWorkspaceFiles(getRoot(event, args.length === 0 || (args.length === 1 && typeof path === 'string' && path.length <= 4096)), path as string | undefined)
@@ -245,6 +251,11 @@ else void app.whenReady().then(() => {
   } catch {
     log.error('SQLite initialization failed')
   }
+  ipcMain.handle(COPY_TEXT_CHANNEL, (event, ...args: unknown[]) => {
+    const [text] = args
+    assertSender(event, args.length === 1 && typeof text === 'string' && text.length <= 1_000_000, 'copy text')
+    return clipboard.writeText(text as string)
+  })
   ipcMain.handle(DIAGNOSTICS_CHANNEL, async (event, ...args: unknown[]): Promise<Diagnostics> => {
     assertSender(event, args.length === 0, 'diagnostics')
     const agents = await Promise.all([probeCli('codex'), probeCli('claude')])

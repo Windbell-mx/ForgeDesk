@@ -8,6 +8,7 @@ const paths = {
   arrowUpRight: <path d="M6 18 18 6M8 6h10v10"/>,
   stop: <rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/>,
   terminal: <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></>,
+  copy: <><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></>,
   code: <path d="m8 6-6 6 6 6m8-12 6 6-6 6m-3-13-2 14"/>,
   checks: <path d="m3 12 4 4 8-8m-4 8 2 2 8-8"/>,
   close: <path d="m6 6 12 12M18 6 6 18"/>,

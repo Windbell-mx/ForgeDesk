@@ -1,10 +1,29 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
 import type { GitChange, GitConfig, GitConfigInput, GitStatus, WorkspaceEntry } from '../shared/workspace'
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024
 const ignoredDirectories = new Set(['.git', 'node_modules'])
+
+export async function openWorkspaceTerminal(cwd: string) {
+  if (!isAbsolute(cwd) || !(await stat(cwd)).isDirectory()) throw new Error('Invalid workspace directory')
+  if (process.platform !== 'win32') throw new Error('目前仅支持在 Windows 上打开终端。')
+  // The console host may override the startup directory. Set the interactive shell's location too.
+  // Pass the directory as data; Start-Process treats brackets as wildcards, unlike -LiteralPath.
+  const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const init = 'try { Set-Location -LiteralPath $env:FORGEDESK_TERMINAL_CWD -ErrorAction Stop } catch { exit 1 }; Remove-Item Env:FORGEDESK_TERMINAL_CWD'
+  const launcher = [
+    "Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ErrorAction Stop",
+    '-WorkingDirectory ([Management.Automation.WildcardPattern]::Escape($env:FORGEDESK_TERMINAL_CWD))',
+    `-ArgumentList '-NoLogo','-NoProfile','-NoExit','-Command','${init}'`,
+  ].join(' ')
+  await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-Command', launcher], {
+    cwd, env: { ...process.env, FORGEDESK_TERMINAL_CWD: cwd }, windowsHide: true, timeout: 10_000,
+  })
+}
+
 const inside = (root: string, target: string) => {
   const rel = relative(root, target)
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))

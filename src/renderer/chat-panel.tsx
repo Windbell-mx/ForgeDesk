@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { MAX_PROMPT, type Approval, type ChatExecution, type ChatSnapshot, type SessionStatus, type TimelineItem } from '../shared/chat'
 import type { AgentKind } from '../shared/diagnostics'
-import { ChatMessage } from './chat-message'
+import { ChatMessage, CopyButton } from './chat-message'
 import { DiagnosticsDialog } from './diagnostics-dialog'
 import { ForgeMark, Icon } from './icons'
 import { openSandboxSettings } from './sandbox-settings'
@@ -65,6 +65,7 @@ function Conversation({ kind, initialDraft, switchAgent }: {
   const [pollError, setPollError] = useState(false)
   const [error, setError] = useState('')
   const [documentBusy, setDocumentBusy] = useState(false)
+  const [openingTerminal, setOpeningTerminal] = useState(false)
   const [turnBusy, setTurnBusy] = useState(false)
   const [pending, setPending] = useState<PendingMessage | null>(null)
   const submitting = useRef(false)
@@ -241,7 +242,9 @@ function Conversation({ kind, initialDraft, switchAgent }: {
 
   function approvalCard(approval: Approval) {
     return <section key={approval.token} aria-label={`${name} 审批`} className="approval-card">
-      <header><Icon name="shield" /><h2>{approval.kind === 'command' ? '请求执行命令' : '请求变更文件'}</h2></header>
+      <header><Icon name="shield" /><h2>{approval.kind === 'command' ? '请求执行命令' : '请求变更文件'}</h2>
+        <CopyButton text={approval.detail} label={approval.kind === 'command' ? '复制命令' : '复制变更内容'} />
+      </header>
       {approval.reason && <p className="message-text">{approval.reason}</p>}
       <pre><code>{approval.detail || `${name} 尚未提供可审核的操作内容。`}</code></pre>
       <p className="approval-path">工作目录：{approval.cwd}</p>
@@ -416,6 +419,12 @@ function Conversation({ kind, initialDraft, switchAgent }: {
         {selected ? <div role="status" className={`status-pill${connected ? ' is-connected' : ''}${selected.status === 'waiting_approval' ? ' needs-approval' : ''}`} title={connected ? (kind === 'claude' ? '使用本机 Claude Code，发送时启动' : '已连接本机 Codex') : '未连接'}>
           <span className="status-dot" /><span data-testid={kind + '-status'}>{statusLabels[selected.status]}</span>
         </div> : <div className="status-pill"><span className="status-dot" />本地工作台</div>}
+        <button type="button" className="icon-button" aria-label="在工作目录打开终端" disabled={!selected || documentBusy || pollError || openingTerminal}
+          title={selected ? `在工作目录打开终端：${selected.cwd}` : '请先选择工作目录'} onClick={async () => {
+            setOpeningTerminal(true)
+            try { await perform(api.workspace.openTerminal, '无法打开终端，请检查工作目录和 PowerShell 是否可用。') }
+            finally { setOpeningTerminal(false) }
+          }}><Icon name="terminal" /></button>
         <button type="button" className={`icon-button workspace-toggle${workspaceVisible ? ' is-active' : ''}`} aria-label={workspaceVisible ? '隐藏工作区侧栏' : '显示工作区侧栏'} aria-pressed={workspaceVisible} title='工作区文件与 Git' onClick={() => setWorkspaceVisible(open => !open)}><span aria-hidden="true">▤</span></button>
       </header>
 

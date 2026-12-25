@@ -1,0 +1,16 @@
+appId: com.forgedesk.desktop
+productName: ForgeDesk
+asar: true
+electronDist: node_modules/electron/dist
+# Stage 0 uses the pinned packages' Windows x64 prebuilds; smoke tests exercise both.
+npmRebuild: false
+asarUnpack:
+  - '**/node_modules/{better-sqlite3,node-pty}/**/*'
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+win:
+  # Stage 0 builds an unsigned, unpacked smoke artifact only.
+  signAndEditExecutable: false

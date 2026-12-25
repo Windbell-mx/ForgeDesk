@@ -1,4 +1,5 @@
 export const workspaceChannels = (kind: 'codex' | 'claude') => ({
+  openTerminal: 'forgedesk:' + kind + ':workspace:open-terminal',
   list: 'forgedesk:' + kind + ':workspace:list',
   read: 'forgedesk:' + kind + ':workspace:read',
   write: 'forgedesk:' + kind + ':workspace:write',
@@ -17,6 +18,7 @@ export interface GitConfig { root: string | null; remoteUrl: string; userName: s
 export interface GitConfigInput { remoteUrl: string; userName: string; userEmail: string; useSystemProxy: boolean }
 export interface GitConnectionResult { ok: boolean; message: string; refs?: number }
 export interface WorkspaceApi {
+  openTerminal: () => Promise<void>
   list: (path?: string) => Promise<WorkspaceEntry[]>
   read: (path: string) => Promise<string>
   write: (path: string, content: string) => Promise<void>
