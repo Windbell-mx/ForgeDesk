@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "better-sqlite3": "13.2.0",
+    "compare-versions": "6.1.1",
     "electron-log": "5.4.4",
     "node-pty": "1.1.0",
     "react": "19.3.1",

@@ -4,8 +4,9 @@ import type { ApplicationLogEvent } from '../shared/diagnostics'
 import { ForgeMark, Icon } from './icons'
 import { applyEditorPreferences, defaultEditorPreferences, editorFonts, readEditorPreferences, type EditorFontId } from './editor-preferences'
 import { SandboxSettings, sandboxSettingsEvent } from './sandbox-settings'
+import { UpdateSettings, useUpdates } from './update-settings'
 
-type SettingsSection = 'appearance' | 'editor' | 'sandbox' | 'logs'
+type SettingsSection = 'appearance' | 'editor' | 'sandbox' | 'logs' | 'updates'
 const themes = [
   { mode: 'light', label: '浅色', icon: 'sun' },
   { mode: 'dark', label: '深色', icon: 'moon' },
@@ -21,6 +22,7 @@ function formatLogValue(key: string, value: unknown) {
 }
 
 export function TitleBar() {
+  const updates = useUpdates()
   const appearance = window.forgeDesk.appearance
   const sandbox = window.forgeDesk.codexSandbox
   const dialog = useRef<HTMLDialogElement>(null)
@@ -97,6 +99,10 @@ export function TitleBar() {
       <div className="title-bar-inner">
         <span className="window-brand"><ForgeMark size={16} />ForgeDesk</span>
         <div className="title-actions">
+          {updates.available && <button type="button" className="update-prompt" aria-haspopup="dialog" onClick={() => {
+            setSection('updates')
+            dialog.current?.showModal()
+          }}><Icon name="arrowUp" size={13} />发现新版本 v{updates.available}</button>}
           <button type="button" className="icon-button" aria-label={toggleLabel} title={toggleLabel} disabled={busy || !mode}
             onClick={() => void changeTheme(alternate)}><Icon name={isDark ? 'sun' : 'moon'} size={17} /></button>
           <button type="button" className="icon-button" aria-label="设置" title="设置" aria-haspopup="dialog" onClick={() => {
@@ -119,8 +125,10 @@ export function TitleBar() {
           <button type="button" className={section === 'editor' ? 'is-active' : ''} aria-current={section === 'editor' ? 'page' : undefined} onClick={() => setSection('editor')}><Icon name="code" size={16} />代码编辑器</button>
           {sandbox && <button type="button" className={section === 'sandbox' ? 'is-active' : ''} aria-current={section === 'sandbox' ? 'page' : undefined} onClick={() => setSection('sandbox')}><Icon name="shield" size={16} />Codex 沙箱</button>}
           <button type="button" className={section === 'logs' ? 'is-active' : ''} aria-current={section === 'logs' ? 'page' : undefined} onClick={() => { setSection('logs'); if (!logs) void readLogs() }}><Icon name="code" size={16} />运行日志</button>
+          <button type="button" className={section === 'updates' ? 'is-active' : ''} aria-current={section === 'updates' ? 'page' : undefined} onClick={() => setSection('updates')}><Icon name="arrowUp" size={16} />软件更新{updates.available && <span className="update-dot" aria-label="有新版本" />}</button>
         </nav>
         <main className="settings-content">
+          {section === 'updates' && <UpdateSettings updates={updates} />}
           {section === 'appearance' && <section className="settings-section" aria-labelledby="appearance-heading">
             <div className="settings-section-title"><h3 id="appearance-heading">外观</h3><p>选择应用窗口的配色方案。</p></div>
             <fieldset className="theme-fieldset" aria-busy={busy}><legend>颜色主题</legend>

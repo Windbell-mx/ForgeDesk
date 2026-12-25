@@ -25,7 +25,7 @@ test('packaged window isolates Renderer, opens SQLite and runs Windows PTY', asy
       process: typeof globalThis.process,
       bridge: Object.keys(window.forgeDesk),
       csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content'),
-    }))).toMatchObject({ require: 'undefined', process: 'undefined', bridge: ['copyText', 'appearance', 'codex', 'codexSandbox', 'claude', 'getDiagnostics', 'getLogs', 'clearLogs'], csp: expect.stringContaining("default-src 'none'") })
+    }))).toMatchObject({ require: 'undefined', process: 'undefined', bridge: ['updates', 'copyText', 'appearance', 'codex', 'codexSandbox', 'claude', 'getDiagnostics', 'getLogs', 'clearLogs'], csp: expect.stringContaining("default-src 'none'") })
 
     const result = await application.evaluate(async ({ app, BrowserWindow }, expectedProfile) => {
       const { createRequire } = process.getBuiltinModule('node:module')!
@@ -40,6 +40,10 @@ test('packaged window isolates Renderer, opens SQLite and runs Windows PTY', asy
       })
       try {
         await secondWindow.loadFile(path.join(app.getAppPath(), 'out/renderer/index.html'))
+        const updateRejection = await secondWindow.webContents.executeJavaScript(
+          'window.forgeDesk.updates.check().then(() => "accepted", (error) => error.message)',
+        )
+        if (!updateRejection.includes('Invalid updates request')) throw new Error('Unexpected window could check for updates')
         const rejection = await secondWindow.webContents.executeJavaScript(
           'window.forgeDesk.getDiagnostics().then(() => "accepted", (error) => error.message)',
         )

@@ -4,6 +4,12 @@ Windows 优先的本地 Agent 工作台。当前为阶段 2：在同一对话页
 
 ForgeDesk 的会话索引、标题、工作目录和状态保存在 `%APPDATA%\forgedesk\forgedesk.sqlite3`。Codex 与 Claude 的对话正文由各自 CLI 保存在本机原生历史中；移除 ForgeDesk 的会话索引不会删除 CLI 原生历史。
 
+## 便携版更新
+
+在「设置 → 软件更新」中查看当前版本、手动检查更新或关闭自动检测。默认在启动后和运行期间每 6 小时，通过系统代理设置读取 [官方 Releases 订阅源](https://github.com/Windbell-mx/ForgeDesk/releases.atom)。只在标题栏提示新版本，不会自动下载安装。下载后请按包内的 [更新说明](./更新说明.txt) 备份数据并替换程序目录。
+
+发布时请让应用版本与 Release 标签一致，例如 `0.1.1` 对应 `v0.1.1`。检测会比较订阅源中符合语义化版本格式的标签（包括预发布版），不会把普通提交或单独推送的 Git 标签当作新版本。
+
 ## 本地开发
 
 在 Windows x64 上使用 Node.js 24 和 pnpm 12：

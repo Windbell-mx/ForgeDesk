@@ -2,6 +2,7 @@
 import { CLEAR_LOGS_CHANNEL, COPY_TEXT_CHANNEL, DIAGNOSTICS_CHANNEL, LOGS_CHANNEL, type ForgeDeskApi } from '../shared/diagnostics'
 import { THEME_CHANNELS } from '../shared/appearance'
 import { workspaceChannels } from '../shared/workspace'
+import { UPDATE_CHANNELS } from '../shared/updates'
 
 import { CLAUDE_CHANNELS, CODEX_CHANNELS, CODEX_SANDBOX_CHANNELS, type ChatApi } from '../shared/chat'
 
@@ -31,6 +32,11 @@ function chatApi(channels: typeof CLAUDE_CHANNELS | typeof CODEX_CHANNELS, works
 }
 
 const api: ForgeDeskApi = {
+  updates: {
+    version: () => ipcRenderer.invoke(UPDATE_CHANNELS.version),
+    check: () => ipcRenderer.invoke(UPDATE_CHANNELS.check),
+    openReleases: () => ipcRenderer.invoke(UPDATE_CHANNELS.open),
+  },
   copyText: text => ipcRenderer.invoke(COPY_TEXT_CHANNEL, text),
   appearance: {
     read: () => ipcRenderer.invoke(THEME_CHANNELS.read),

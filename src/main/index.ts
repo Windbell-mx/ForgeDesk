@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, shell, type IpcMainInvokeEvent } from 'electron'
 import log from 'electron-log/main'
 import { CLEAR_LOGS_CHANNEL, COPY_TEXT_CHANNEL, DIAGNOSTICS_CHANNEL, LOGS_CHANNEL, type Diagnostics } from '../shared/diagnostics'
 import { CLAUDE_CHANNELS, CODEX_CHANNELS, CODEX_SANDBOX_CHANNELS, MAX_PROMPT } from '../shared/chat'
@@ -14,6 +14,7 @@ import { probeCli } from './cli'
 import { openDatabase, SCHEMA_VERSION } from './database'
 import { checkGitConnection, commitGitChanges, getGitConfig, getGitStatus, listWorkspaceFiles, openWorkspaceTerminal, readWorkspaceFile, saveGitConfig, stageGitFiles, writeWorkspaceFile } from './workspace-tools'
 import { workspaceChannels } from '../shared/workspace'
+import { RELEASES_URL, UPDATE_CHANNELS } from '../shared/updates'
 
 let window: BrowserWindow | null = null
 let claude: ClaudeWorkspace | undefined
@@ -56,6 +57,26 @@ function syncWindowAppearance() {
   const palette = windowPalette()
   window.setBackgroundColor(palette.color)
   if (hasTitleOverlay) window.setTitleBarOverlay(palette)
+}
+
+function registerUpdateHandlers() {
+  ipcMain.handle(UPDATE_CHANNELS.version, (event, ...args: unknown[]) => {
+    assertSender(event, args.length === 0, 'updates')
+    return app.getVersion()
+  })
+  ipcMain.handle(UPDATE_CHANNELS.check, async (event, ...args: unknown[]) => {
+    assertSender(event, args.length === 0, 'updates')
+    // Use Chromium's system proxy and the public release feed, without account cookies.
+    const response = await session.defaultSession.fetch(`${RELEASES_URL}.atom`, {
+      credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12_000),
+    })
+    if (!response.ok) throw new Error(`Release feed HTTP ${response.status}`)
+    return response.text()
+  })
+  ipcMain.handle(UPDATE_CHANNELS.open, (event, ...args: unknown[]) => {
+    assertSender(event, args.length === 0, 'updates')
+    return shell.openExternal(RELEASES_URL)
+  })
 }
 
 function registerAppearanceHandlers() {
@@ -296,6 +317,7 @@ else void app.whenReady().then(() => {
     })
   }
   registerAppearanceHandlers()
+  registerUpdateHandlers()
   createWindow()
 })
 

@@ -1,5 +1,6 @@
 ﻿import type { ChatApi, CodexSandboxApi } from './chat'
 import type { AppearanceApi } from './appearance'
+import type { UpdatesApi } from './updates'
 
 export const DIAGNOSTICS_CHANNEL = 'forgedesk:diagnostics:read'
 export const LOGS_CHANNEL = 'forgedesk:diagnostics:logs'
@@ -22,6 +23,7 @@ export interface Diagnostics {
 }
 
 export interface ForgeDeskApi {
+  updates: UpdatesApi
   copyText: (text: string) => Promise<void>
   appearance: AppearanceApi
   codex: ChatApi

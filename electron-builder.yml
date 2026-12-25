@@ -11,6 +11,8 @@ directories:
 files:
   - out/**
   - package.json
+extraFiles:
+  - 更新说明.txt
 win:
   # Stage 0 builds an unsigned, unpacked smoke artifact only.
   signAndEditExecutable: false
