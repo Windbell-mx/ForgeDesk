@@ -94,13 +94,14 @@ export function WorkspacePanel({ api, cwd, onClose, onFileChange, sidebarMode = 
   async function openFile(path: string) {
     if (!cwd) return
     setError('')
-    try { const text = await api.read(path); setFile(path); setContent(text); setSaved(text); onFileChange(path) }
+    if (sidebarMode) { onFileChange(path); return }
+    try { const text = await api.read(path, cwd); setFile(path); setContent(text); setSaved(text); onFileChange(path) }
     catch (reason) { setError(String(reason)) }
   }
   async function saveFile() {
     if (!cwd || !file || !dirty || busy) return
     setBusy(true); setError(''); setNotice('')
-    try { await api.write(file, content); setSaved(content); setNotice('已保存') }
+    try { await api.write(file, content, cwd); setSaved(content); setNotice('已保存') }
     catch (reason) { setError(String(reason)) }
     finally { setBusy(false) }
   }
@@ -201,7 +202,10 @@ export function WorkspacePanel({ api, cwd, onClose, onFileChange, sidebarMode = 
   </aside>
 }
 
-export function WorkspaceEditor({ api, path }: { api: WorkspaceApi; path: string }) {
+export function WorkspaceEditor({ api, path, cwd, id, onDirty }: {
+  api: WorkspaceApi; path: string; cwd: string; id: string; onDirty: (id: string, value: boolean) => void
+}) {
+  const [loaded, setLoaded] = useState(false)
   const [content, setContent] = useState('')
   const [saved, setSaved] = useState('')
   const [error, setError] = useState('')
@@ -209,23 +213,24 @@ export function WorkspaceEditor({ api, path }: { api: WorkspaceApi; path: string
   const textarea = useRef<HTMLTextAreaElement>(null)
   const code = useMemo(() => highlighted(content, languageFor(path)), [content, path])
   const dirty = content !== saved
+  useEffect(() => { onDirty(id, dirty) }, [id, dirty, onDirty])
   useEffect(() => {
     let current = true
     setError('')
-    void api.read(path).then(text => { if (current) { setContent(text); setSaved(text) } }).catch(reason => { if (current) setError(String(reason)) })
+    void api.read(path, cwd).then(text => { if (current) { setContent(text); setSaved(text); setLoaded(true) } }).catch(reason => { if (current) setError(String(reason)) })
     return () => { current = false }
-  }, [api, path])
+  }, [api, path, cwd])
   async function saveFile() {
     if (!dirty || busy) return
     setBusy(true); setError('')
-    try { await api.write(path, content); setSaved(content) } catch (reason) { setError(String(reason)) } finally { setBusy(false) }
+    try { await api.write(path, content, cwd); setSaved(content) } catch (reason) { setError(String(reason)) } finally { setBusy(false) }
   }
   return <section className="workspace-panel editor-center" aria-label={`编辑 ${path}`}>
     <div className="file-toolbar"><span title={path}>{path}</span>{dirty && <i aria-label="未保存" title="未保存" />}<button type="button" className="save-file" disabled={!dirty || busy} onClick={() => void saveFile()}>保存</button></div>
     <div className="code-editor" data-language={languageFor(path)}>
       <div className="line-numbers" aria-hidden="true">{content.split('\n').map((_, index) => <span key={index}>{index + 1}</span>)}</div>
       <div className="code-surface"><pre aria-hidden="true"><code dangerouslySetInnerHTML={{ __html: code + (content.endsWith('\n') ? ' ' : '') }} /></pre>
-        <textarea ref={textarea} aria-label={`编辑 ${path}`} spellCheck={false} value={content} onChange={event => setContent(event.target.value)} onScroll={event => {
+        <textarea ref={textarea} disabled={!loaded} aria-label={`编辑 ${path}`} spellCheck={false} value={content} onChange={event => setContent(event.target.value)} onScroll={event => {
           const pre = event.currentTarget.previousElementSibling
           if (pre) { pre.scrollTop = event.currentTarget.scrollTop; pre.scrollLeft = event.currentTarget.scrollLeft }
           const gutter = event.currentTarget.parentElement?.previousElementSibling

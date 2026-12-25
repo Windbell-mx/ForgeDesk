@@ -1,6 +1,6 @@
 {
   "name": "forgedesk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "A local-first Windows workspace for agent CLIs",
   "author": "ForgeDesk",
@@ -19,6 +19,8 @@
     "test:smoke": "playwright test"
   },
   "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
     "better-sqlite3": "13.2.0",
     "compare-versions": "6.1.1",
     "electron-log": "5.4.4",

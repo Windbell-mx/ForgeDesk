@@ -14,9 +14,15 @@ import { probeCli } from './cli'
 import { openDatabase, SCHEMA_VERSION } from './database'
 import { checkGitConnection, commitGitChanges, getGitConfig, getGitStatus, listWorkspaceFiles, openWorkspaceTerminal, readWorkspaceFile, saveGitConfig, stageGitFiles, writeWorkspaceFile } from './workspace-tools'
 import { workspaceChannels } from '../shared/workspace'
+import { WorkspaceShells } from './workspace-shells'
 import { RELEASES_URL, UPDATE_CHANNELS } from '../shared/updates'
 
 let window: BrowserWindow | null = null
+const shells = { codex: new WorkspaceShells(), claude: new WorkspaceShells() }
+function disposeShells() {
+  shells.codex.dispose()
+  shells.claude.dispose()
+}
 let claude: ClaudeWorkspace | undefined
 let codex: CodexWorkspace | undefined
 let database: ReturnType<typeof openDatabase> | undefined
@@ -118,6 +124,18 @@ function createWindow() {
     },
   })
   window = current
+  current.webContents.on('will-prevent-unload', event => {
+    const choice = dialog.showMessageBoxSync(current, {
+      type: 'warning', message: '仍有文件未保存，确定放弃修改并离开？',
+      buttons: ['取消', '放弃修改'], defaultId: 0, cancelId: 0, noLink: true,
+    })
+    if (choice === 1) event.preventDefault()
+  })
+  current.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) disposeShells()
+  })
+  current.webContents.on('render-process-gone', disposeShells)
+  current.webContents.once('destroyed', disposeShells)
   current.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   current.webContents.on('will-navigate', (event) => event.preventDefault())
   current.webContents.on('will-frame-navigate', (event) => event.preventDefault())
@@ -211,17 +229,47 @@ function registerWorkspaceHandlers(kind: 'codex' | 'claude') {
   ipcMain.handle(channels.openTerminal, (event, ...args: unknown[]) => {
     return openWorkspaceTerminal(getRoot(event, args.length === 0))
   })
+  const registry = shells[kind]
+  const shellId = (event: IpcMainInvokeEvent, args: unknown[], count: number) => {
+    const id = args[0]
+    assertSender(event, args.length === count && typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id), 'terminal')
+    return id as string
+  }
+  ipcMain.handle(channels.startShell, (event, ...args: unknown[]) => {
+    const id = shellId(event, args, 4)
+    const cwd = getRoot(event, true)
+    if (cwd !== args[1]) throw new Error('Workspace changed')
+    const sender = event.sender
+    registry.start(id, cwd, args[2] as number, args[3] as number, message => {
+      if (!sender.isDestroyed()) sender.send(channels.shellEvent, message)
+    })
+  })
+  ipcMain.handle(channels.writeShell, (event, ...args: unknown[]) => {
+    const id = shellId(event, args, 2)
+    const data = args[1]
+    if (typeof data !== 'string' || data.length > 65536) throw new Error('Invalid terminal input')
+    registry.active(id, getRoot(event, true)).write(data)
+  })
+  ipcMain.handle(channels.resizeShell, (event, ...args: unknown[]) => {
+    registry.resize(shellId(event, args, 3), getRoot(event, true), args[1] as number, args[2] as number)
+  })
+  ipcMain.handle(channels.shellAck, (event, ...args: unknown[]) => registry.acknowledge(shellId(event, args, 2), args[1] as number))
+  ipcMain.handle(channels.closeShell, (event, ...args: unknown[]) => registry.close(shellId(event, args, 1)))
   ipcMain.handle(channels.list, (event, ...args: unknown[]) => {
     const [path] = args
     return listWorkspaceFiles(getRoot(event, args.length === 0 || (args.length === 1 && typeof path === 'string' && path.length <= 4096)), path as string | undefined)
   })
   ipcMain.handle(channels.read, (event, ...args: unknown[]) => {
     const [path] = args
-    return readWorkspaceFile(getRoot(event, args.length === 1 && typeof path === 'string' && path.length > 0 && path.length <= 4096), path as string)
+    const root = getRoot(event, args.length === 2 && typeof path === 'string' && path.length > 0 && path.length <= 4096)
+    if (args[1] !== root) throw new Error('工作目录已切换，请重新打开文件。')
+    return readWorkspaceFile(root, path as string)
   })
   ipcMain.handle(channels.write, (event, ...args: unknown[]) => {
     const [path, content] = args
-    return writeWorkspaceFile(getRoot(event, args.length === 2 && typeof path === 'string' && path.length > 0 && path.length <= 4096 && typeof content === 'string'), path as string, content as string)
+    const root = getRoot(event, args.length === 3 && typeof path === 'string' && path.length > 0 && path.length <= 4096 && typeof content === 'string')
+    if (args[2] !== root) throw new Error('工作目录已切换，请返回原工作区保存。')
+    return writeWorkspaceFile(root, path as string, content as string)
   })
   ipcMain.handle(channels.gitStatus, (event, ...args: unknown[]) => getGitStatus(getRoot(event, args.length === 0)))
   ipcMain.handle(channels.gitStage, (event, ...args: unknown[]) => {
@@ -322,6 +370,7 @@ else void app.whenReady().then(() => {
 })
 
 app.on('will-quit', () => {
+  disposeShells()
   if (auditCleanupTimer) clearInterval(auditCleanupTimer)
   claude?.stop()
   codex?.stop()

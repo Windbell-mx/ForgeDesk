@@ -5,7 +5,8 @@ import { ChatMessage, CopyButton } from './chat-message'
 import { DiagnosticsDialog } from './diagnostics-dialog'
 import { ForgeMark, Icon } from './icons'
 import { openSandboxSettings } from './sandbox-settings'
-import { WorkspaceEditor, WorkspacePanel } from './workspace-panel'
+import { WorkspacePanel } from './workspace-panel'
+import { useWorkbench } from './workbench'
 
 const statusLabels: Record<SessionStatus, string> = {
   idle: '就绪', starting: '启动中', running: '执行中', waiting_approval: '等待审批', completed: '已完成',
@@ -82,8 +83,6 @@ function Conversation({ kind, initialDraft, switchAgent }: {
   const [compact, setCompact] = useState(() => matchMedia(compactQuery).matches)
   const [wideSidebar, setWideSidebar] = useState(true)
   const [workspaceVisible, setWorkspaceVisible] = useState(() => localStorage.getItem('workspace-panel') === 'open')
-  const [centerPane, setCenterPane] = useState<'chat' | 'editor'>('chat')
-  const [openedFile, setOpenedFile] = useState('')
   const [sidebarSessionHeight, setSidebarSessionHeight] = useState(() => {
     const stored = Number(localStorage.getItem('sidebar-session-height'))
     return Number.isFinite(stored) && stored >= 25 && stored <= 75 ? stored : 52
@@ -123,6 +122,7 @@ function Conversation({ kind, initialDraft, switchAgent }: {
     resizeSidebar(sidebarWidth + (event.key === 'ArrowRight' ? 12 : -12))
   }
   const selected = view?.sessions.find(({ id }) => id === view.selectedId)
+  const bench = useWorkbench(api.workspace, selected?.cwd)
   const workspaceName = selected?.cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || selected?.cwd
   const connected = !!selected && !!view?.connected
   const blocked = !view || view.busy || documentBusy || turnBusy || pollError
@@ -273,6 +273,7 @@ function Conversation({ kind, initialDraft, switchAgent }: {
         setView(next)
         if (!id && next.selectedId === view?.selectedId) return
         if (next.selectedId !== view?.selectedId) setPending(null)
+        bench.showChat()
         jumpToLatest()
         setCompactSidebar(false)
         requestAnimationFrame(() => composer.current?.focus())
@@ -321,6 +322,9 @@ function Conversation({ kind, initialDraft, switchAgent }: {
 
   async function deleteSession(id: string) {
     if (blocked) return
+    const root = view?.sessions.find(session => session.id === id)?.cwd
+    const last = root && !view?.sessions.some(session => session.id !== id && session.cwd === root)
+    if (last && !bench.confirmClose('删除此会话', root)) return
     setDocumentBusy(true)
     try {
       const ok = await perform(() => api.deleteSession(id), '无法删除会话。')
@@ -328,6 +332,7 @@ function Conversation({ kind, initialDraft, switchAgent }: {
         if (compact) toggleSidebar(false)
         return
       }
+      if (last) bench.closeWorkspace(root)
       if (id === selected?.id) jumpToLatest()
       await refreshSessions().catch(() => setPollError(true))
       sidebar.current?.querySelector<HTMLInputElement>('.session-search')?.focus()
@@ -379,7 +384,9 @@ function Conversation({ kind, initialDraft, switchAgent }: {
         onKeyDown={resizeSidebarSplitByKeyboard}
         onPointerDown={event => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId) }}
         onPointerMove={event => { if (event.buttons === 1) resizeSidebarSplit(event.clientY) }} />}
-      {workspaceVisible && <WorkspacePanel api={api.workspace} cwd={selected?.cwd} sidebarMode sidebarBasis={100 - sidebarSessionHeight} onFileChange={path => { setOpenedFile(path); if (path) setCenterPane('editor') }} />}
+      {workspaceVisible && <WorkspacePanel key={selected?.cwd} api={api.workspace} cwd={selected?.cwd} sidebarMode sidebarBasis={100 - sidebarSessionHeight} onFileChange={path => {
+        if (path && !documentBusy) { bench.open(path); setCompactSidebar(false) }
+      }} />}
       </div>
       <div className="sidebar-footer"><DiagnosticsDialog /></div>
     </aside>}
@@ -411,7 +418,7 @@ function Conversation({ kind, initialDraft, switchAgent }: {
         <div className="chat-heading">
           <div className="chat-heading-line"><h1 className="agent-switch" aria-label={name}>
             <select aria-label="切换助手" value={kind} disabled={blocked || interruptBusy || !!decisionBusy}
-              onChange={event => switchAgent(event.target.value === 'claude' ? 'claude' : 'codex', prompt)}>
+              onChange={event => { if (bench.confirmClose('切换助手')) switchAgent(event.target.value === 'claude' ? 'claude' : 'codex', prompt) }}>
               <option value="codex">Codex</option><option value="claude">Claude</option>
             </select><Icon name="chevron" size={14} />
           </h1>{selected && <><span aria-hidden="true" className="header-separator">/</span><span className="chat-title" title={selected.cwd}>{selected.title}</span></>}</div>
@@ -419,22 +426,19 @@ function Conversation({ kind, initialDraft, switchAgent }: {
         {selected ? <div role="status" className={`status-pill${connected ? ' is-connected' : ''}${selected.status === 'waiting_approval' ? ' needs-approval' : ''}`} title={connected ? (kind === 'claude' ? '使用本机 Claude Code，发送时启动' : '已连接本机 Codex') : '未连接'}>
           <span className="status-dot" /><span data-testid={kind + '-status'}>{statusLabels[selected.status]}</span>
         </div> : <div className="status-pill"><span className="status-dot" />本地工作台</div>}
-        <button type="button" className="icon-button" aria-label="在工作目录打开终端" disabled={!selected || documentBusy || pollError || openingTerminal}
-          title={selected ? `在工作目录打开终端：${selected.cwd}` : '请先选择工作目录'} onClick={async () => {
+        <button type="button" className="icon-button" aria-label="在工作目录打开终端" disabled={!selected || documentBusy || pollError}
+          title={selected ? `新建内嵌终端：${selected.cwd}` : '请先选择工作目录'} onClick={() => bench.open()}><Icon name="terminal" /></button>
+        <button type="button" className="icon-button" aria-label="打开外部 PowerShell" disabled={!selected || documentBusy || pollError || openingTerminal}
+          title={selected ? `打开外部 PowerShell：${selected.cwd}` : '请先选择工作目录'} onClick={async () => {
             setOpeningTerminal(true)
             try { await perform(api.workspace.openTerminal, '无法打开终端，请检查工作目录和 PowerShell 是否可用。') }
             finally { setOpeningTerminal(false) }
-          }}><Icon name="terminal" /></button>
+          }}><Icon name="arrowUpRight" /></button>
         <button type="button" className={`icon-button workspace-toggle${workspaceVisible ? ' is-active' : ''}`} aria-label={workspaceVisible ? '隐藏工作区侧栏' : '显示工作区侧栏'} aria-pressed={workspaceVisible} title='工作区文件与 Git' onClick={() => setWorkspaceVisible(open => !open)}><span aria-hidden="true">▤</span></button>
       </header>
 
-      <nav className="center-tabs" aria-label="Main area tabs">
-        <button type="button" className={centerPane === 'chat' ? 'is-active' : ''} aria-current={centerPane === 'chat' ? 'page' : undefined} onClick={() => setCenterPane('chat')}>{'\u5bf9\u8bdd'}</button>
-        {openedFile && <button type="button" className={centerPane === 'editor' ? 'is-active' : ''} aria-current={centerPane === 'editor' ? 'page' : undefined} onClick={() => setCenterPane('editor')} title={openedFile}>{openedFile.split(/[\\/]/).pop()}</button>}
-      </nav>
-
-      {centerPane === 'editor' && openedFile ? <div className="workspace-center"><WorkspaceEditor key={`${selected?.id}:${openedFile}`} api={api.workspace} path={openedFile} /></div> : null}
-      <div className={`conversation-body${centerPane === 'editor' && openedFile ? ' is-hidden' : ''}`}>
+      {bench.content}
+      <div className={`conversation-body${bench.chat ? '' : ' is-hidden'}`}>
         <div ref={timeline} className={`conversation-scroll${hasTimeline ? '' : ' is-empty'}`} data-testid={kind + '-timeline'} onScroll={(event) => {
           const el = event.currentTarget
           follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64
@@ -458,7 +462,7 @@ function Conversation({ kind, initialDraft, switchAgent }: {
         {hasTimeline && awayFromLatest && <button type="button" className="icon-button jump-latest" onClick={jumpToLatest} aria-label="跳到最新消息" title="跳到最新消息"><Icon name="arrowDown" /></button>}
       </div>
 
-      <footer className="composer-dock" style={centerPane === 'editor' && openedFile ? { display: 'none' } : undefined}>
+      <footer className="composer-dock" style={bench.chat ? undefined : { display: 'none' }}>
         <div className="composer-inner">
           {pollError && <p role="alert" className="chat-notice error-text">无法读取本地会话状态。</p>}
           {error && !(sandboxUpdate && error.startsWith('Codex 沙箱需要更新')) && <p role="alert" className="chat-notice error-text">{error}</p>}

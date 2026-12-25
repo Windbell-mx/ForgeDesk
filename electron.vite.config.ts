@@ -17,7 +17,8 @@ export default defineConfig({
       transformIndexHtml: () => [{
         tag: 'meta', injectTo: 'head-prepend', attrs: {
           'http-equiv': 'Content-Security-Policy',
-          content: "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'",
+          // xterm creates per-terminal style elements for character metrics and ANSI colors.
+          content: "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'",
         },
       }],
     }],

@@ -1,18 +1,30 @@
 ﻿import { contextBridge, ipcRenderer } from 'electron'
 import { CLEAR_LOGS_CHANNEL, COPY_TEXT_CHANNEL, DIAGNOSTICS_CHANNEL, LOGS_CHANNEL, type ForgeDeskApi } from '../shared/diagnostics'
 import { THEME_CHANNELS } from '../shared/appearance'
-import { workspaceChannels } from '../shared/workspace'
+import { workspaceChannels, type ShellEvent } from '../shared/workspace'
 import { UPDATE_CHANNELS } from '../shared/updates'
 
 import { CLAUDE_CHANNELS, CODEX_CHANNELS, CODEX_SANDBOX_CHANNELS, type ChatApi } from '../shared/chat'
 
 function chatApi(channels: typeof CLAUDE_CHANNELS | typeof CODEX_CHANNELS, workspace: ReturnType<typeof workspaceChannels>): ChatApi {
+  // Route output before crossing the context bridge, even with many open tabs.
+  const listeners = new Map<string, (event: ShellEvent) => void>()
+  ipcRenderer.on(workspace.shellEvent, (_, event: ShellEvent) => listeners.get(event.id)?.(event))
   return {
     workspace: {
       openTerminal: () => ipcRenderer.invoke(workspace.openTerminal),
+      startShell: (id, cwd, cols, rows) => ipcRenderer.invoke(workspace.startShell, id, cwd, cols, rows),
+      writeShell: (id, data) => ipcRenderer.invoke(workspace.writeShell, id, data),
+      resizeShell: (id, cols, rows) => ipcRenderer.invoke(workspace.resizeShell, id, cols, rows),
+      closeShell: id => ipcRenderer.invoke(workspace.closeShell, id),
+      acknowledgeShell: (id, length) => ipcRenderer.invoke(workspace.shellAck, id, length),
+      onShellEvent: (id, listener) => {
+        listeners.set(id, listener)
+        return () => { listeners.delete(id) }
+      },
       list: (path) => path === undefined ? ipcRenderer.invoke(workspace.list) : ipcRenderer.invoke(workspace.list, path),
-      read: (path) => ipcRenderer.invoke(workspace.read, path),
-      write: (path, content) => ipcRenderer.invoke(workspace.write, path, content),
+      read: (path, cwd) => ipcRenderer.invoke(workspace.read, path, cwd),
+      write: (path, content, cwd) => ipcRenderer.invoke(workspace.write, path, content, cwd),
       gitStatus: () => ipcRenderer.invoke(workspace.gitStatus),
       gitStage: (paths) => ipcRenderer.invoke(workspace.gitStage, paths),
       gitCommit: (message) => ipcRenderer.invoke(workspace.gitCommit, message),

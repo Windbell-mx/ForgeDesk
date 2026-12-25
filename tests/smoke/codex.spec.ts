@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
-import { access, mkdir, readFile } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { _electron, expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { _electron, expect, test, type ElectronApplication, type Page, type TestInfo } from '@playwright/test'
 
 const executablePath = resolve(process.env.FORGEDESK_SMOKE_EXE ?? 'release/win-unpacked/ForgeDesk.exe')
 const csc = join(process.env.SystemRoot ?? 'C:/Windows', 'Microsoft.NET/Framework64/v4.0.30319/csc.exe')
@@ -50,7 +50,7 @@ async function submit(page: Page, text: string) {
   await page.getByRole('button', { name: '发送任务' }).click()
 }
 
-test('unpacked Codex UI streams, approves, declines, interrupts, and restores history with a protocol fixture', async ({}, info) => {
+async function prepareFixture(info: TestInfo) {
   test.skip(!(await access(csc).then(() => true, () => false)), 'Windows .NET Framework 4.x C# compiler required for the protocol fixture')
   const profile = info.outputPath('profile')
   const fixture = info.outputPath('fixture')
@@ -61,6 +61,104 @@ test('unpacked Codex UI streams, approves, declines, interrupts, and restores hi
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'path'))
   const env = { ...cleanEnv, Path: `${fixture};${join(process.env.SystemRoot ?? 'C:/Windows', 'System32')}`, FORGEDESK_FIXTURE_HOME: fixture }
   const launch = () => _electron.launch({ executablePath, env, args: [`--user-data-dir=${profile}`] })
+  return { launch, cwd }
+}
+
+test('workbench keeps editors and independent PowerShell processes across tabs and workspaces', async ({}, info) => {
+  const { launch, cwd } = await prepareFixture(info)
+  const other = info.outputPath('另一个 [2] & project')
+  await mkdir(other)
+  await writeFile(join(cwd, 'one.txt'), 'original')
+  await writeFile(join(cwd, 'two.txt'), 'second')
+  const app = await launch()
+  try {
+    const page = await app.firstWindow()
+    await pickDirectory(app, page, cwd)
+    const tabs = page.getByRole('navigation', { name: '工作台标签' })
+    const tab = (name: string) => tabs.getByRole('button', { name, exact: true })
+    await page.getByRole('button', { name: '显示工作区侧栏' }).click()
+    await page.locator('.file-list').getByText('one.txt').click()
+    const editor = page.getByRole('textbox', { name: '编辑 one.txt' })
+    await editor.fill('draft')
+    await page.locator('.file-list').getByText('two.txt').click()
+    await expect(page.getByRole('textbox', { name: '编辑 two.txt' })).toHaveValue('second')
+    await page.locator('.file-list').getByText('one.txt').click()
+    await expect(editor).toHaveValue('draft')
+    await expect(tabs.locator('i[title="未保存"]')).toHaveCount(1)
+    await page.evaluate(() => { window.confirm = () => false })
+    await tab('关闭 one.txt').click()
+    await expect(editor).toHaveValue('draft')
+    await editor.press('Control+s')
+    await expect.poll(() => readFile(join(cwd, 'one.txt'), 'utf8')).toBe('draft')
+    const create = page.getByRole('button', { name: '在工作目录打开终端' })
+    const screen = page.locator('.terminal-host:visible .xterm-rows')
+    async function command(text: string) {
+      await expect(page.locator('.terminal-host:visible textarea')).toBeFocused()
+      await page.keyboard.type(text)
+      await page.keyboard.press('Enter')
+    }
+    await create.click()
+    await expect(screen).toContainText('PS ', { timeout: 10000 })
+    await command("$n=41; Start-Sleep -Milliseconds 500; 'DONE'+($n+1)")
+    await tab('对话').click()
+    await expect(page.getByRole('textbox', { name: '任务内容' })).toBeVisible()
+    await create.click()
+    await expect(screen).toContainText('PS ')
+    await command("'SHELL'+[int]$n")
+    await expect(screen).toContainText('SHELL0')
+    await tab('PowerShell 1').click()
+    await expect(screen).toContainText('DONE42')
+    await command("'DIR'+(Split-Path -Leaf $PWD)")
+    await expect(screen).toContainText('DIRworkspace 空格')
+    const width = await screen.evaluate(el => el.clientWidth)
+    await page.getByRole('button', { name: '收起侧栏' }).click()
+    await expect.poll(() => screen.evaluate(el => el.clientWidth)).toBeGreaterThan(width)
+    await page.getByRole('button', { name: '展开侧栏' }).click()
+    await tab('PowerShell 1').click()
+    await command('Start-Sleep -Seconds 20')
+    await expect(screen).toContainText('Start-Sleep -Seconds 20')
+    await page.keyboard.press('Control+c')
+    await command("'PROC'+$PID")
+    await expect(screen).toContainText(/PROC\d+/)
+    const pid = Number((await screen.textContent())!.match(/PROC(\d+)/)![1])
+    await pickDirectory(app, page, other)
+    await expect(tab('PowerShell 1')).toHaveCount(0)
+    await expect(page.evaluate(path => window.forgeDesk.codex.workspace.write('one.txt', 'wrong', path), cwd)).rejects.toThrow('工作目录已切换')
+    await reopen(page, cwd)
+    await tab('PowerShell 1').click()
+    await expect(screen).toContainText('DONE42')
+    await page.evaluate(() => { window.confirm = () => true })
+    await tab('关闭 PowerShell 1').click()
+    await expect.poll(() => { try { process.kill(pid, 0); return true } catch { return false } }).toBe(false)
+    await tab('PowerShell 2').click()
+    await page.keyboard.type("'INPUT'+(4+5)")
+    await tab('对话').click()
+    await tab('PowerShell 2').click()
+    await page.keyboard.press('Enter')
+    await expect(screen).toContainText('INPUT9')
+    await page.keyboard.press('ArrowUp')
+    await page.keyboard.press('Enter')
+    await expect(screen).toContainText(/INPUT9[\s\S]*INPUT9/)
+    await page.locator('.terminal-host:visible textarea').evaluate(element => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain', "'PASTE'+(5+6)")
+      element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true }))
+    })
+    await page.keyboard.press('Enter')
+    await expect(screen).toContainText('PASTE11')
+    await command('exit 7')
+    await expect(screen).toContainText('退出码：7')
+    await tab('关闭 PowerShell 2').click()
+    await tab('one.txt').click()
+    await expect(editor).toHaveValue('draft')
+  } finally {
+    await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1 })
+    await app.close()
+  }
+})
+
+test('unpacked Codex UI streams, approves, declines, interrupts, and restores history with a protocol fixture', async ({}, info) => {
+  const { launch, cwd } = await prepareFixture(info)
   const app = await launch()
   try {
     const page = await app.firstWindow()
@@ -85,7 +183,7 @@ test('unpacked Codex UI streams, approves, declines, interrupts, and restores hi
     await expect(page.getByRole('button', { name: '发送任务' })).toBeDisabled()
     await pickDirectory(app, page, cwd)
     await expect(terminal).toBeEnabled()
-    await expect(terminal).toHaveAttribute('title', `在工作目录打开终端：${cwd}`)
+    await expect(terminal).toHaveAttribute('title', `新建内嵌终端：${cwd}`)
     await expect(draft).toHaveValue(/请阅读当前项目/)
     const timeline = page.getByTestId('codex-timeline')
     await draft.fill('approval sample')
@@ -166,11 +264,11 @@ test('unpacked Codex UI streams, approves, declines, interrupts, and restores hi
     const other = info.outputPath("另一个 [1] & ' $ project")
     await mkdir(other)
     await probeTerminal(restarted, locations)
-    const terminal = page.getByRole('button', { name: '在工作目录打开终端' })
+    const terminal = page.getByRole('button', { name: '打开外部 PowerShell' })
     for (const [index, path] of [cwd, other, cwd].entries()) {
       if (index === 1) await pickDirectory(restarted, page, other)
       if (index === 2) await reopen(page, cwd)
-      await expect(terminal).toHaveAttribute('title', `在工作目录打开终端：${path}`)
+      await expect(terminal).toHaveAttribute('title', `打开外部 PowerShell：${path}`)
       await terminal.click()
       await expect.poll(async () => (await readFile(locations, 'utf8').catch(() => '')).split(/\r?\n/)[index], { timeout: 10_000 }).toBe(path)
     }

@@ -1,5 +1,11 @@
 export const workspaceChannels = (kind: 'codex' | 'claude') => ({
   openTerminal: 'forgedesk:' + kind + ':workspace:open-terminal',
+  startShell: 'forgedesk:' + kind + ':workspace:shell-start',
+  writeShell: 'forgedesk:' + kind + ':workspace:shell-write',
+  resizeShell: 'forgedesk:' + kind + ':workspace:shell-resize',
+  closeShell: 'forgedesk:' + kind + ':workspace:shell-close',
+  shellEvent: 'forgedesk:' + kind + ':workspace:shell-event',
+  shellAck: 'forgedesk:' + kind + ':workspace:shell-ack',
   list: 'forgedesk:' + kind + ':workspace:list',
   read: 'forgedesk:' + kind + ':workspace:read',
   write: 'forgedesk:' + kind + ':workspace:write',
@@ -17,11 +23,18 @@ export interface GitStatus { root: string | null; branch: string; changes: GitCh
 export interface GitConfig { root: string | null; remoteUrl: string; userName: string; userEmail: string; useSystemProxy: boolean; systemProxy: string }
 export interface GitConfigInput { remoteUrl: string; userName: string; userEmail: string; useSystemProxy: boolean }
 export interface GitConnectionResult { ok: boolean; message: string; refs?: number }
+export type ShellEvent = { id: string; data: string } | { id: string; exitCode: number }
 export interface WorkspaceApi {
   openTerminal: () => Promise<void>
+  startShell: (id: string, cwd: string, cols: number, rows: number) => Promise<void>
+  writeShell: (id: string, data: string) => Promise<void>
+  resizeShell: (id: string, cols: number, rows: number) => Promise<void>
+  closeShell: (id: string) => Promise<void>
+  acknowledgeShell: (id: string, length: number) => Promise<void>
+  onShellEvent: (id: string, listener: (event: ShellEvent) => void) => () => void
   list: (path?: string) => Promise<WorkspaceEntry[]>
-  read: (path: string) => Promise<string>
-  write: (path: string, content: string) => Promise<void>
+  read: (path: string, cwd: string) => Promise<string>
+  write: (path: string, content: string, cwd: string) => Promise<void>
   gitStatus: () => Promise<GitStatus>
   gitStage: (paths: string[]) => Promise<GitStatus>
   gitCommit: (message: string) => Promise<GitStatus>
