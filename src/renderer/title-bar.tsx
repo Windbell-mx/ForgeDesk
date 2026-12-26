@@ -99,10 +99,11 @@ export function TitleBar() {
       <div className="title-bar-inner">
         <span className="window-brand"><ForgeMark size={16} />ForgeDesk</span>
         <div className="title-actions">
-          {updates.available && <button type="button" className="update-prompt" aria-haspopup="dialog" onClick={() => {
+          {(updates.available || updates.agents.available) && <button type="button" className="update-prompt" aria-haspopup="dialog" onClick={() => {
             setSection('updates')
             dialog.current?.showModal()
-          }}><Icon name="arrowUp" size={13} />发现新版本 v{updates.available}</button>}
+            if (!updates.available) requestAnimationFrame(() => dialog.current?.querySelector('.agent-updates')?.scrollIntoView({ block: 'nearest' }))
+          }}><Icon name="arrowUp" size={13} />{updates.available ? `发现新版本 v${updates.available}` : 'Agent CLI 有更新'}</button>}
           <button type="button" className="icon-button" aria-label={toggleLabel} title={toggleLabel} disabled={busy || !mode}
             onClick={() => void changeTheme(alternate)}><Icon name={isDark ? 'sun' : 'moon'} size={17} /></button>
           <button type="button" className="icon-button" aria-label="设置" title="设置" aria-haspopup="dialog" onClick={() => {
@@ -125,7 +126,7 @@ export function TitleBar() {
           <button type="button" className={section === 'editor' ? 'is-active' : ''} aria-current={section === 'editor' ? 'page' : undefined} onClick={() => setSection('editor')}><Icon name="code" size={16} />代码编辑器</button>
           {sandbox && <button type="button" className={section === 'sandbox' ? 'is-active' : ''} aria-current={section === 'sandbox' ? 'page' : undefined} onClick={() => setSection('sandbox')}><Icon name="shield" size={16} />Codex 沙箱</button>}
           <button type="button" className={section === 'logs' ? 'is-active' : ''} aria-current={section === 'logs' ? 'page' : undefined} onClick={() => { setSection('logs'); if (!logs) void readLogs() }}><Icon name="code" size={16} />运行日志</button>
-          <button type="button" className={section === 'updates' ? 'is-active' : ''} aria-current={section === 'updates' ? 'page' : undefined} onClick={() => setSection('updates')}><Icon name="arrowUp" size={16} />软件更新{updates.available && <span className="update-dot" aria-label="有新版本" />}</button>
+          <button type="button" className={section === 'updates' ? 'is-active' : ''} aria-current={section === 'updates' ? 'page' : undefined} onClick={() => setSection('updates')}><Icon name="arrowUp" size={16} />软件更新{(updates.available || updates.agents.available) && <span className="update-dot" aria-label="有新版本" />}</button>
         </nav>
         <main className="settings-content">
           {section === 'updates' && <UpdateSettings updates={updates} />}

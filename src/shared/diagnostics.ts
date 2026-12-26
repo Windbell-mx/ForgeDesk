@@ -12,7 +12,7 @@ export interface ApplicationLogs { path: string; events: ApplicationLogEvent[] }
 
 export type AgentKind = 'codex' | 'claude'
 export type CliProbe =
-  | { kind: AgentKind; status: 'ready'; version: string; path: string }
+  | { kind: AgentKind; status: 'ready'; version: string; path: string; npmPrefix?: string }
   | { kind: AgentKind; status: 'missing' }
   | { kind: AgentKind; status: 'unsupported' | 'error'; path: string }
 

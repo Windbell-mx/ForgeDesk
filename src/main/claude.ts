@@ -160,7 +160,7 @@ export class ClaudeWorkspace {
     return this.exclusive(async () => {
       const session = this.store.get(id)
       if (!session) throw new Error('未找到该 Claude 会话。')
-      if (this.selected?.id !== id) await this.select(session.cwd, session)
+      if (!this.cli || this.selected?.id !== id) await this.select(session.cwd, session)
     })
   }
 
@@ -422,6 +422,12 @@ export class ClaudeWorkspace {
     for (const pending of run.approvals.values()) this.messages.commandStatus(pending.view.itemId, 'cancelled')
     run.approvals.clear()
     this.notices = ['正在终止 Claude 进程，等待进程退出。']
+    this.revision++
+  }
+
+  disconnectForUpdate() {
+    if (this.busy) throw new Error('Claude 正在运行。')
+    this.cli = undefined
     this.revision++
   }
 

@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, shell, type IpcMainInvokeEvent } from 'electron'
 import log from 'electron-log/main'
-import { CLEAR_LOGS_CHANNEL, COPY_TEXT_CHANNEL, DIAGNOSTICS_CHANNEL, LOGS_CHANNEL, type Diagnostics } from '../shared/diagnostics'
+import { CLEAR_LOGS_CHANNEL, COPY_TEXT_CHANNEL, DIAGNOSTICS_CHANNEL, LOGS_CHANNEL, type AgentKind, type Diagnostics } from '../shared/diagnostics'
 import { CLAUDE_CHANNELS, CODEX_CHANNELS, CODEX_SANDBOX_CHANNELS, MAX_PROMPT } from '../shared/chat'
 import { isThemeMode, THEME_CHANNELS } from '../shared/appearance'
 import { ClaudeWorkspace } from './claude'
@@ -12,11 +12,12 @@ import { CodexWorkspace } from './codex'
 import { SessionStore } from './session-store'
 import { clearAuditLog, configureAuditLog, pruneAuditLog } from './audit-log'
 import { probeCli } from './cli'
+import { checkAgent, installAgent, registry } from './agent-updates'
 import { openDatabase, SCHEMA_VERSION } from './database'
-import { checkGitConnection, commitGitChanges, getGitConfig, getGitStatus, listWorkspaceFiles, openWorkspaceTerminal, readWorkspaceFile, saveGitConfig, stageGitFiles, writeWorkspaceFile } from './workspace-tools'
+import { checkGitConnection, commitGitChanges, getGitConfig, getGitStatus, listWorkspaceFiles, openWorkspaceTerminal, readWorkspaceFile, saveGitConfig, stageGitFiles, systemProxyUrl, writeWorkspaceFile } from './workspace-tools'
 import { workspaceChannels } from '../shared/workspace'
 import { WorkspaceShells } from './workspace-shells'
-import { RELEASES_URL, UPDATE_CHANNELS } from '../shared/updates'
+import { agentNames, RELEASES_URL, UPDATE_CHANNELS, type AgentUpdate } from '../shared/updates'
 
 let window: BrowserWindow | null = null
 const shells = { codex: new WorkspaceShells(), claude: new WorkspaceShells() }
@@ -66,7 +67,48 @@ function syncWindowAppearance() {
   if (hasTitleOverlay) window.setTitleBarOverlay(palette)
 }
 
+let updatingAgent: AgentKind | undefined
+
+async function agentUpdate(kind: AgentKind, install: boolean): Promise<AgentUpdate> {
+  const workspace = kind === 'codex' ? codex : claude
+  if (updatingAgent || (install && workspace?.busy)) {
+    return { error: true, message: '请等待当前任务或更新结束后重试。' }
+  }
+  if (install) updatingAgent = kind
+  try {
+    const probe = await probeCli(kind)
+    const state = await checkAgent(probe, async url => {
+      const response = await session.defaultSession.fetch(url, {
+        credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12_000),
+      })
+      if (!response.ok) throw new Error('npm unavailable')
+      return response.json()
+    })
+    if (!install || probe.status !== 'ready' || !state.available || !state.npm) return state
+    const proxy = systemProxyUrl(await session.defaultSession.resolveProxy(registry))
+    return await installAgent(probe, state, proxy, async detail => {
+      if (!window || window.isDestroyed()) return false
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'question', title: '更新 Agent', message: `更新 ${agentNames[kind]} 到 v${state.latest}？`, detail,
+        buttons: ['取消', '确认更新'], defaultId: 0, cancelId: 0, noLink: true,
+      })
+      return response === 1
+    }, () => workspace?.disconnectForUpdate())
+  } catch {
+    return { error: true, message: '无法完成操作，请重新检查 CLI。' }
+  } finally {
+    if (install) updatingAgent = undefined
+  }
+}
+
 function registerUpdateHandlers() {
+  for (const channel of [UPDATE_CHANNELS.checkAgent, UPDATE_CHANNELS.installAgent]) {
+    ipcMain.handle(channel, (event, ...args: unknown[]) => {
+      const [kind] = args
+      assertSender(event, args.length === 1 && (kind === 'codex' || kind === 'claude'), 'agent update')
+      return agentUpdate(kind as AgentKind, channel === UPDATE_CHANNELS.installAgent)
+    })
+  }
   ipcMain.handle(UPDATE_CHANNELS.version, (event, ...args: unknown[]) => {
     assertSender(event, args.length === 0, 'updates')
     return app.getVersion()
@@ -157,6 +199,11 @@ function createWindow() {
   })
   window = current
   skipMaximizeAnimation(current)
+  current.on('close', event => {
+    if (!updatingAgent) return
+    event.preventDefault()
+    void dialog.showMessageBox(current, { message: '正在更新 CLI，请稍后再退出。' })
+  })
   current.webContents.on('will-prevent-unload', event => {
     const choice = dialog.showMessageBoxSync(current, {
       type: 'warning', message: '仍有文件未保存，确定放弃修改并离开？',
@@ -194,6 +241,7 @@ function registerChatHandlers(name: 'Codex' | 'Claude', channels: typeof CODEX_C
   const workspace = (event: IpcMainInvokeEvent, validArgs: boolean, readOnly = false) => {
     assertSender(event, validArgs, name)
     const [current, other] = name === 'Codex' ? [codex, claude] : [claude, codex]
+    if (!readOnly && updatingAgent === name.toLowerCase()) throw new Error('CLI 正在更新，请稍后重试。')
     if (!readOnly && other?.busy) throw new Error('Wait for the other assistant to finish first')
     if (!current) throw new Error('Local database unavailable; cannot open sessions')
     return current
@@ -392,6 +440,7 @@ else void app.whenReady().then(() => {
   for (const [name, channel] of Object.entries(CODEX_SANDBOX_CHANNELS)) {
     ipcMain.handle(channel, (event, ...args: unknown[]) => {
       assertSender(event, args.length === 0, 'Codex sandbox')
+      if (updatingAgent === 'codex') throw new Error('Codex 正在更新，请稍后重试。')
       if (!codex) throw new Error('Local database unavailable')
       if (claude?.busy) throw new Error('Wait for Claude to finish before continuing')
       return name === 'check' ? codex.checkSandbox() : codex.configureSandbox()

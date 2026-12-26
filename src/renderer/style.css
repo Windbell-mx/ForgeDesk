@@ -291,6 +291,16 @@ button.workspace-chip { cursor: pointer; }
 .update-result .update-available { color: var(--positive); }
 .update-result button { display: inline-flex; align-items: center; gap: 3px; margin-top: 12px; color: var(--accent); font-weight: 600; }
 .update-result button:hover { text-decoration: underline; }
+.agent-updates { margin-top: 20px; }
+.agent-updates-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.agent-updates-header h3 { font-size: 15px; font-weight: 650; }
+.agent-updates-header .settings-reset { margin: 0; }
+.agent-updates .settings-control { min-height: 60px; gap: 10px; }
+.agent-updates .settings-control:last-child { border-bottom: 0; }
+.agent-updates .settings-control small { line-height: 1.55; font-size: 11px; }
+.agent-updates .settings-control .error-text { color: var(--danger); }
+.agent-updates .agent-install { background: var(--text); color: var(--surface); }
+.agent-updates .agent-install:hover { opacity: .85; }
 .settings-section .theme-fieldset { padding: 0; border: 0; }
 .settings-section .theme-fieldset legend { margin-bottom: 10px; font-size: 12px; font-weight: 600; }
 .settings-section .theme-options { max-width: 410px; }

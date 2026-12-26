@@ -330,6 +330,11 @@ export class CodexWorkspace {
     }
   }
 
+  disconnectForUpdate() {
+    if (this.busy) throw new Error('Codex 正在运行。')
+    this.peer?.close()
+  }
+
   stop() { this.stopped = true; this.peer?.close() }
 
   private async directory(input: string) {

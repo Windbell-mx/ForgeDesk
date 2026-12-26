@@ -48,6 +48,8 @@ const api: ForgeDeskApi = {
     version: () => ipcRenderer.invoke(UPDATE_CHANNELS.version),
     check: () => ipcRenderer.invoke(UPDATE_CHANNELS.check),
     openReleases: () => ipcRenderer.invoke(UPDATE_CHANNELS.open),
+    checkAgent: kind => ipcRenderer.invoke(UPDATE_CHANNELS.checkAgent, kind),
+    installAgent: kind => ipcRenderer.invoke(UPDATE_CHANNELS.installAgent, kind),
   },
   copyText: text => ipcRenderer.invoke(COPY_TEXT_CHANNEL, text),
   appearance: {

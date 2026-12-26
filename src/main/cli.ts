@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 import type { AgentKind, CliProbe } from '../shared/diagnostics'
 
 const execute = promisify(execFile)
-const packages = {
+export const packages = {
   codex: { name: '@openai/codex', bins: ['bin/codex.js'] },
   claude: { name: '@anthropic-ai/claude-code', bins: ['bin/claude.exe', 'cli.js'] },
 } as const
@@ -20,7 +20,7 @@ export function pathDirectories(pathValue: string): string[] {
   return [...new Set(pathValue.split(delimiter).map((part) => part.trim().replace(/^"(.*)"$/, '$1')).filter(isAbsolute))]
 }
 
-export interface Launcher { executable: string; args: string[]; path: string }
+export interface Launcher { executable: string; args: string[]; path: string; npmPrefix?: string }
 
 async function npmLauncher(kind: AgentKind, shim: string, directories: string[]): Promise<Launcher | undefined> {
   const spec = packages[kind]
@@ -33,10 +33,11 @@ async function npmLauncher(kind: AgentKind, shim: string, directories: string[])
     if (manifest.name !== spec.name || typeof bin !== 'string' || !(spec.bins as readonly string[]).includes(bin)) return
     const path = join(base, bin)
     if (!(await isFile(path))) return
-    if (path.endsWith('.exe')) return { executable: path, args: [], path }
+    const npmPrefix = dirname(shim)
+    if (path.endsWith('.exe')) return { executable: path, args: [], path, npmPrefix }
     for (const directory of [dirname(shim), ...directories]) {
       const node = join(directory, 'node.exe')
-      if (await isFile(node)) return { executable: node, args: [path], path }
+      if (await isFile(node)) return { executable: node, args: [path], path, npmPrefix }
     }
   } catch {
     // An incomplete or unreadable npm installation is not a launchable entry.
@@ -63,7 +64,7 @@ export function parseVersion(output: string): string | undefined {
   return output.match(/^(?:(?:codex-cli|claude-code)\s+)?v?(\d+\.\d+\.\d+(?:-[\da-z.-]+)?(?:\+[\da-z.-]+)?)(?=\s|$)/im)?.[1]
 }
 
-function probeEnvironment(): NodeJS.ProcessEnv {
+export function probeEnvironment(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   for (const name of ['PATH', 'PATHEXT', 'SystemRoot', 'windir', 'ComSpec', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP']) {
     if (process.env[name] !== undefined) env[name] = process.env[name]
@@ -115,7 +116,7 @@ export async function probeCli(kind: AgentKind): Promise<CliProbe> {
       shell: false, windowsHide: true, cwd: home, timeout: 5_000, maxBuffer: 8_192, env: probeEnvironment(),
     })
     const version = parseVersion(stdout) ?? parseVersion(stderr)
-    if (version) return { kind, status: 'ready', version, path }
+    if (version) return { kind, status: 'ready', version, path, npmPrefix: launcher.npmPrefix }
   } catch {
     // Do not log subprocess arguments, environment, or raw stdout/stderr.
   }

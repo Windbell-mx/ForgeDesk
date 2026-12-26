@@ -157,7 +157,7 @@ async function gitConfigValue(repo: string, key: string): Promise<string> {
   return result.code === 0 ? result.stdout.trim() : ''
 }
 
-function systemProxyUrl(proxyConfiguration: string): string {
+export function systemProxyUrl(proxyConfiguration: string): string {
   const entry = proxyConfiguration.split(';').map(value => value.trim()).find(value => value && !/^DIRECT$/i.test(value))
   if (!entry) return ''
   const match = /^(PROXY|HTTPS|SOCKS|SOCKS5|SOCKS5H)\s+(.+)$/i.exec(entry)

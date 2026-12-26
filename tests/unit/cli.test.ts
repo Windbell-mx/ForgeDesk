@@ -41,7 +41,7 @@ describe('CLI detection', () => {
     await writeFile(entry, '')
     await writeFile(join(directory, 'codex.cmd'), 'This file should not be executed')
     await writeFile(join(npm, 'package.json'), JSON.stringify({ name: '@openai/codex', bin: { codex: 'bin/codex.js' } }))
-    expect(await findLauncher('codex', [directory])).toEqual({ executable: node, args: [entry], path: entry })
+    expect(await findLauncher('codex', [directory])).toEqual({ executable: node, args: [entry], path: entry, npmPrefix: directory })
   })
 
   it('does not return a .cmd or a non-allowlisted manifest entry as executable', async () => {

@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { compareVersions } from 'compare-versions'
 import { RELEASES_URL } from '../shared/updates'
 import { Icon } from './icons'
+import { AgentUpdates, useAgentUpdates } from './agent-updates'
 import { readReleaseFeed } from './release-feed'
 
 const autoKey = 'auto-check-updates'
 const checkInterval = 6 * 60 * 60 * 1000
 
 export function useUpdates() {
+  const agents = useAgentUpdates()
   const [automatic, setAutomatic] = useState(() => localStorage.getItem(autoKey) !== 'off')
   const [current, setCurrent] = useState('')
   const [result, setResult] = useState<{ latest: string | null; time: Date }>()
@@ -48,7 +50,7 @@ export function useUpdates() {
   }
 
   const available = result?.latest && current && compareVersions(result.latest, current) > 0 ? result.latest : null
-  return { current, result, available, automatic, toggle, check, busy, error }
+  return { agents, current, result, available, automatic, toggle, check, busy, error }
 }
 
 export function UpdateSettings({ updates }: { updates: ReturnType<typeof useUpdates> }) {
@@ -68,7 +70,7 @@ export function UpdateSettings({ updates }: { updates: ReturnType<typeof useUpda
   return <section className="settings-section" aria-labelledby="updates-heading">
     <div className="settings-section-title">
       <h3 id="updates-heading">软件更新</h3>
-      <p>检查 ForgeDesk 官方 GitHub Releases，包含预发布版。</p>
+      <p>ForgeDesk 更新来自 GitHub（含预发布版），CLI 更新来自 npm。</p>
     </div>
     <div className="settings-card update-card">
       <div className="settings-control">
@@ -88,5 +90,6 @@ export function UpdateSettings({ updates }: { updates: ReturnType<typeof useUpda
         {openFailed && <p role="alert">无法打开浏览器，请访问 {RELEASES_URL}</p>}
       </div>
     </div>
+    <AgentUpdates agents={updates.agents} />
   </section>
 }
