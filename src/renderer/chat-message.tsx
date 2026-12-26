@@ -50,7 +50,7 @@ function ReplyText({ text }: { text: string }) {
 export function ChatMessage({ item, name, approval }: { item: TimelineItem; name: string; approval?: ReactNode }) {
   if (item.kind === 'user') return <article aria-label="你的消息" className="user-message"><div className="message-text">{item.text}</div></article>
   if (item.kind === 'agent') return <article aria-label={name + ' 回复'} className="agent-message">
-    <div className="agent-message-heading"><span className="agent-mark"><ForgeMark size={15} /></span><h2>{name}</h2></div>
+    <div className="agent-message-heading"><ForgeMark size={24} /><h2>{name}</h2></div>
     <div className="agent-content">
       {item.text ? <ReplyText text={item.text} /> : item.status === 'inProgress' && <span className="muted">正在回复…</span>}
     </div>

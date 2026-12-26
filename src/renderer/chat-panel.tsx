@@ -353,7 +353,7 @@ function Conversation({ kind, initialDraft, switchAgent }: {
       if (compact && event.key === 'Escape' && !(event.target as HTMLElement).closest('dialog')) toggleSidebar(false)
     }}>
       <div className="sidebar-brand">
-        <span className="brand-mark"><ForgeMark /></span><strong>ForgeDesk</strong>
+        <ForgeMark size={28} /><strong>ForgeDesk</strong>
         <button type="button" className="icon-button" aria-label="收起侧栏" title="收起侧栏" onClick={() => toggleSidebar(false)}><Icon name={compact ? 'close' : 'panel'} /></button>
       </div>
       <button type="button" className="new-session" disabled={blocked} onClick={newSession}><Icon name="plus" /><span>新建会话</span></button>
@@ -450,7 +450,7 @@ function Conversation({ kind, initialDraft, switchAgent }: {
             {needsEcho && <article aria-label="你的消息" className="user-message"><div className="message-text">{currentPending.text}</div></article>}
             {otherApprovals.map(approvalCard)}
           </div> : <section className="welcome">
-            <span className="welcome-mark"><ForgeMark size={30} /></span>
+            <ForgeMark size={56} />
             <h2>想从哪里开始？</h2>
             <p>{selected ? `暂无可显示的记录。告诉 ${name} 你想完成什么。` : `和 ${name} 一起读代码、解决问题或推进手头的项目。`}</p>
             <div className="suggestions" aria-label="示例任务">{suggestions.map(({ icon, title, prompt: example }) =>

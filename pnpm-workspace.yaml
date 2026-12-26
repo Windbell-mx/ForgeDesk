@@ -3,4 +3,5 @@ allowBuilds:
   better-sqlite3: true
   electron: true
   electron-winstaller: false
+  koffi: false # Use the platform-specific prebuild, never compile on install.
   node-pty: true

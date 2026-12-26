@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, shell, type IpcMainInvokeEvent } from 'electron'
@@ -112,10 +113,41 @@ function registerAppearanceHandlers() {
   })
 }
 
+function skipMaximizeAnimation(current: BrowserWindow) {
+  if (process.platform !== 'win32') return
+  const WM_SYSCOMMAND = 0x0112
+  const SC_MAXIMIZE = 0xf030
+  const DWMWA_TRANSITIONS_FORCEDISABLED = 3
+  try {
+    const koffi: typeof import('koffi') = createRequire(import.meta.url)('koffi')
+    const setAttribute = koffi.load('dwmapi.dll').func(
+      'long __stdcall DwmSetWindowAttribute(uintptr_t, uint32_t, const void *, uint32_t)',
+    )
+    const handle = current.getNativeWindowHandle()
+    const hwnd = handle.length === 8 ? handle.readBigUInt64LE() : handle.readUInt32LE()
+    const disableTransitions = (disabled: boolean) => {
+      const value = new Int32Array([Number(disabled)])
+      return setAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, value, value.byteLength) === 0
+    }
+    // DWM scales the old surface independently of Chromium's resized frame. The
+    // Electron 'maximize' event is too late: act before Windows handles the command.
+    current.hookWindowMessage(WM_SYSCOMMAND, wParam => {
+      if ((wParam.readUInt16LE() & 0xfff0) !== SC_MAXIMIZE || !disableTransitions(true)) return
+      // Restore normal transitions after this command, even if maximization was cancelled.
+      setImmediate(() => {
+        if (!current.isDestroyed()) disableTransitions(false)
+      })
+    })
+  } catch (error) {
+    log.warn('Using default Windows maximize animation', error)
+  }
+}
+
 function createWindow() {
   const palette = windowPalette()
   const current = new BrowserWindow({
     title: 'ForgeDesk', width: 1050, height: 700, minWidth: 600, minHeight: 540,
+    icon: app.isPackaged ? undefined : join(app.getAppPath(), 'build/icon.png'),
     backgroundColor: palette.color, autoHideMenuBar: true, show: false,
     ...(hasTitleOverlay ? { titleBarStyle: 'hidden', titleBarOverlay: { ...palette, height: 36 } } : {}),
     webPreferences: {
@@ -124,6 +156,7 @@ function createWindow() {
     },
   })
   window = current
+  skipMaximizeAnimation(current)
   current.webContents.on('will-prevent-unload', event => {
     const choice = dialog.showMessageBoxSync(current, {
       type: 'warning', message: '仍有文件未保存，确定放弃修改并离开？',

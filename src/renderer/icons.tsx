@@ -1,3 +1,5 @@
+import forgeIcon from './forgedesk.svg?no-inline'
+
 const paths = {
   panel: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></>,
   plus: <path d="M12 5v14m-7-7h14"/>,
@@ -26,9 +28,6 @@ export function Icon({ name, size = 18 }: { name: keyof typeof paths; size?: num
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
 
-export function ForgeMark({ size = 20 }: { size?: number }) {
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-    <path d="M4.25 7.25 12 3l7.75 4.25v9.5L12 21l-7.75-4.25v-9.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/>
-    <path d="m4.65 7.6 7.35 4.1 7.35-4.1M12 11.7v8.85M8.1 5.15l7.65 4.35v3.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
-  </svg>
+export function ForgeMark({ size }: { size: number }) {
+  return <img src={forgeIcon} width={size} height={size} alt="" draggable={false} />
 }

@@ -16,6 +16,21 @@ test('packaged window isolates Renderer, opens SQLite and runs Windows PTY', asy
   const application = await launch()
   try {
     const page = await application.firstWindow()
+    await page.locator('.app-shell').waitFor()
+    // A missing native prebuild silently falls back to the default Windows animation.
+    const win = await application.browserWindow(page)
+    expect(await win.evaluate(w => w.isWindowMessageHooked(0x0112))).toBe(true) // WM_SYSCOMMAND
+    const original = await win.evaluate(w => w.getBounds())
+    await win.evaluate(w => w.maximize())
+    await expect.poll(() => win.evaluate(w => w.isMaximized())).toBe(true)
+    const size = await win.evaluate(w => w.getContentBounds())
+    await expect.poll(() => page.locator('.app-shell').evaluate((el, size) => {
+      const rect = el.getBoundingClientRect()
+      return Math.abs(rect.right - size.width) <= 1 && Math.abs(rect.bottom - size.height) <= 1
+    }, size)).toBe(true)
+    await win.evaluate(w => w.unmaximize())
+    await expect.poll(() => win.evaluate(w => w.getBounds())).toEqual(original)
+
     await page.getByRole('button', { name: /环境诊断/ }).click()
     await expect(page.getByRole('heading', { name: /^环境诊断/ })).toBeVisible()
     await expect(page.getByTestId('database-status')).toHaveText('SQLite · 结构版本 2')

@@ -6,6 +6,7 @@ electronDist: node_modules/electron/dist
 npmRebuild: false
 asarUnpack:
   - '**/node_modules/{better-sqlite3,node-pty}/**/*'
+  - '**/node_modules/@koromix/koffi-win32-*/**/*.node'
 directories:
   output: release
 files:
@@ -14,5 +15,5 @@ files:
 extraFiles:
   - 更新说明.txt
 win:
-  # Stage 0 builds an unsigned, unpacked smoke artifact only.
-  signAndEditExecutable: false
+  icon: build/icon.ico
+  signExecutable: false

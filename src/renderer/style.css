@@ -55,7 +55,7 @@ button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); 
 svg { flex: none; }
 pre, code { font: 13px/1.65 Consolas, 'Microsoft YaHei UI', monospace; }
 pre { padding: 14px 16px; overflow: auto; background: var(--code); color: var(--text); }
-.icon-button, .send-button, .brand-mark, .welcome-mark, .agent-mark, .local-icon {
+.icon-button, .send-button, .local-icon {
   display: inline-grid; place-items: center; flex: none;
 }
 .icon-button { width: 34px; height: 34px; border-radius: 9px; color: var(--muted); }
@@ -76,7 +76,6 @@ pre { padding: 14px 16px; overflow: auto; background: var(--code); color: var(--
 }
 .window-brand, .title-actions { display: flex; align-items: center; gap: 6px; }
 .window-brand { color: var(--muted); font-weight: 600; font-size: 12px; }
-.window-brand svg { color: var(--accent); }
 .title-actions { gap: 2px; app-region: no-drag; }
 .title-actions .icon-button { width: 30px; height: 30px; border-radius: 6px; }
 .app-shell { display: flex; min-height: 0; }
@@ -94,8 +93,6 @@ pre { padding: 14px 16px; overflow: auto; background: var(--code); color: var(--
   display: flex; align-items: center; gap: 10px;
 }
 .sidebar-brand { min-height: 62px; padding: 0 2px 0 8px; font-size: 16px; letter-spacing: -.3px; }
-.brand-mark, .welcome-mark, .agent-mark { color: var(--accent); background: var(--accent-fill); }
-.brand-mark { width: 28px; height: 28px; border-radius: 9px; }
 .sidebar-brand button, .diagnostics-trigger > svg, .tool-event summary > svg:last-child { margin-left: auto; }
 .new-session { margin-top: 7px; padding: 10px 13px; border-radius: 11px; background: var(--raised); font-weight: 500; }
 .new-session svg { color: var(--accent); }
@@ -153,9 +150,7 @@ pre { padding: 14px 16px; overflow: auto; background: var(--code); color: var(--
 .conversation-scroll { position: absolute; inset: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; }
 .is-empty { display: flex; padding: 20px; }
 .welcome { margin: auto; text-align: center; }
-.welcome-mark {
-  width: 56px; height: 56px; border-radius: 18px; border: 1px solid var(--accent-border);
-}
+.welcome > img { margin-inline: auto; }
 .welcome h2 { margin: 18px 0 6px; font-weight: 600; font-size: clamp(25px, 3vw, 32px); letter-spacing: -.6px; }
 .welcome p { color: var(--muted); }
 .suggestions { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; margin-top: 28px; }
@@ -172,7 +167,6 @@ pre { padding: 14px 16px; overflow: auto; background: var(--code); color: var(--
 .message-text { white-space: pre-wrap; }
 .user-message { width: fit-content; max-width: 82%; margin-left: auto; padding: 10px 17px; background: var(--bubble); border-radius: 20px; }
 .agent-message-heading { gap: 8px; margin-bottom: 8px; font-weight: 600; font-size: 14px; }
-.agent-mark { width: 24px; height: 24px; border-radius: 8px; }
 .agent-content > * + * { margin-top: 12px; }
 .code-block, .tool-event[open] { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .code-caption, .tool-event summary { font-size: 13px; color: var(--muted); }
@@ -261,7 +255,6 @@ button.workspace-chip { cursor: pointer; }
 .settings-heading { display: flex; align-items: center; gap: 11px; }
 .settings-heading h2 { font-size: 16px; font-weight: 650; }
 .settings-heading p { margin-top: 2px; color: var(--muted); font-size: 11px; }
-.settings-brand { display: grid; width: 34px; height: 34px; place-items: center; border: 1px solid var(--accent-border); border-radius: 10px; background: var(--accent-fill); color: var(--accent); }
 .settings-layout { display: grid; min-height: 390px; max-height: calc(min(680px, 90vh) - 70px); grid-template-columns: 190px minmax(0, 1fr); }
 .settings-nav { display: flex; flex-direction: column; gap: 4px; padding: 18px 11px; border-right: 1px solid var(--line); background: var(--rail); }
 .settings-nav-caption { padding: 0 10px 8px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }

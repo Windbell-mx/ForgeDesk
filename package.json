@@ -1,6 +1,6 @@
 {
   "name": "forgedesk",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "A local-first Windows workspace for agent CLIs",
   "author": "ForgeDesk",
@@ -24,6 +24,7 @@
     "better-sqlite3": "13.2.0",
     "compare-versions": "6.1.1",
     "electron-log": "5.4.4",
+    "koffi": "3.5.1",
     "node-pty": "1.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

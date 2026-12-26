@@ -115,7 +115,7 @@ export function TitleBar() {
     </div>
     <dialog ref={dialog} className="settings-dialog" aria-labelledby="settings-title">
       <header className="settings-header">
-        <div className="settings-heading"><span className="settings-brand"><ForgeMark size={19} /></span><div><h2 id="settings-title">设置</h2><p>自定义 ForgeDesk 的外观和编辑体验</p></div></div>
+        <div className="settings-heading"><ForgeMark size={34} /><div><h2 id="settings-title">设置</h2><p>自定义 ForgeDesk 的外观和编辑体验</p></div></div>
         <button type="button" className="icon-button" aria-label="关闭设置" title="关闭设置" onClick={() => dialog.current?.close()}><Icon name="close" /></button>
       </header>
       <div className="settings-layout">

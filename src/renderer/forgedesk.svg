@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="512" height="512">
+  <defs>
+    <linearGradient id="enamel" x2=".72" y2="1">
+      <stop stop-color="#515b64"/>
+      <stop offset=".42" stop-color="#282e34"/>
+      <stop offset="1" stop-color="#101316"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".4"/>
+      <stop offset=".55" stop-color="#fff" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".2"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1="42" x2="0" y2="106" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8b99a6"/>
+      <stop offset=".28" stop-color="#f4f7f8"/>
+      <stop offset=".48" stop-color="#82929e"/>
+      <stop offset=".78" stop-color="#e2e8ec"/>
+      <stop offset="1" stop-color="#b4c1c9"/>
+    </linearGradient>
+    <linearGradient id="spark" x2=".3" y2="1">
+      <stop stop-color="#ffe58b"/>
+      <stop offset=".5" stop-color="#ffac35"/>
+      <stop offset="1" stop-color="#ff6224"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="32" fill="url(#enamel)"/>
+  <rect x="3" y="3" width="122" height="122" rx="31" fill="none" stroke="url(#rim)" stroke-width="2"/>
+  <path fill="url(#fold)" d="M36.5 42H57L48 90Q47.2 94.4 43.5 96.7L28.7 106Q24.4 108.5 25.3 103.6Z"/>
+  <path fill="#fff" d="M36.5 42Q39.4 26 55 26H102Q107 26 103.6 29.8L92.8 41.6Q89.7 45 85 45H49Q39.2 45 34.7 52Z"/>
+  <path fill="#fff" d="M32.3 65Q33.75 57 45 57H83Q88 57 84.6 60.8L74.8 71.6Q71.7 75 67 75H43.5Q33.7 75 29.2 82Z"/>
+  <path fill="url(#spark)" d="M91 70C91.5 68 94.5 68 95 70C98 80.6 99.4 82 110 85C112 85.5 112 88.5 110 89C99.4 92 98 93.4 95 104C94.5 106 91.5 106 91 104C88 93.4 86.6 92 76 89C74 88.5 74 85.5 76 85C86.6 82 88 80.6 91 70Z"/>
+</svg>
