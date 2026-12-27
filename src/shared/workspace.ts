@@ -12,6 +12,7 @@ export const workspaceChannels = (kind: 'codex' | 'claude') => ({
   gitStatus: 'forgedesk:' + kind + ':workspace:git-status',
   gitStage: 'forgedesk:' + kind + ':workspace:git-stage',
   gitCommit: 'forgedesk:' + kind + ':workspace:git-commit',
+  gitPush: 'forgedesk:' + kind + ':workspace:git-push',
   gitConfig: 'forgedesk:' + kind + ':workspace:git-config',
   saveGitConfig: 'forgedesk:' + kind + ':workspace:save-git-config',
   checkGitConnection: 'forgedesk:' + kind + ':workspace:check-git-connection',
@@ -38,6 +39,7 @@ export interface WorkspaceApi {
   gitStatus: () => Promise<GitStatus>
   gitStage: (paths: string[]) => Promise<GitStatus>
   gitCommit: (message: string) => Promise<GitStatus>
+  gitPush: (cwd: string, branch: string) => Promise<string>
   gitConfig: () => Promise<GitConfig>
   saveGitConfig: (config: GitConfigInput) => Promise<GitConfig>
   checkGitConnection: (remoteUrl: string, useSystemProxy: boolean) => Promise<GitConnectionResult>

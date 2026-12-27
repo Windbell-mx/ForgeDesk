@@ -14,7 +14,7 @@ import { clearAuditLog, configureAuditLog, pruneAuditLog } from './audit-log'
 import { probeCli } from './cli'
 import { checkAgent, installAgent, registry } from './agent-updates'
 import { openDatabase, SCHEMA_VERSION } from './database'
-import { checkGitConnection, commitGitChanges, getGitConfig, getGitStatus, listWorkspaceFiles, openWorkspaceTerminal, readWorkspaceFile, saveGitConfig, stageGitFiles, systemProxyUrl, writeWorkspaceFile } from './workspace-tools'
+import { checkGitConnection, commitGitChanges, getGitConfig, getGitStatus, listWorkspaceFiles, openWorkspaceTerminal, pushGitBranch, readWorkspaceFile, saveGitConfig, stageGitFiles, systemProxyUrl, writeWorkspaceFile } from './workspace-tools'
 import { workspaceChannels } from '../shared/workspace'
 import { WorkspaceShells } from './workspace-shells'
 import { agentNames, RELEASES_URL, UPDATE_CHANNELS, type AgentUpdate } from '../shared/updates'
@@ -355,11 +355,17 @@ function registerWorkspaceHandlers(kind: 'codex' | 'claude') {
   ipcMain.handle(channels.gitStatus, (event, ...args: unknown[]) => getGitStatus(getRoot(event, args.length === 0)))
   ipcMain.handle(channels.gitStage, (event, ...args: unknown[]) => {
     const [paths] = args
-    return stageGitFiles(getRoot(event, args.length === 1 && Array.isArray(paths) && paths.length <= 500 && paths.every(path => typeof path === 'string' && path.length <= 4096), true), paths as string[])
+    return stageGitFiles(getRoot(event, args.length === 1 && Array.isArray(paths) && paths.every(path => typeof path === 'string' && path.length <= 4096), true), paths as string[])
   })
   ipcMain.handle(channels.gitCommit, (event, ...args: unknown[]) => {
     const [message] = args
     return commitGitChanges(getRoot(event, args.length === 1 && typeof message === 'string' && message.length <= 200, true), message as string)
+  })
+  ipcMain.handle(channels.gitPush, (event, ...args: unknown[]) => {
+    const [cwd, branch] = args
+    const root = getRoot(event, args.length === 2 && typeof branch === 'string' && branch.length <= 4096, true)
+    if (cwd !== root) throw new Error('工作目录已切换，请返回原工作区推送。')
+    return pushGitBranch(root, branch as string)
   })
   ipcMain.handle(channels.gitConfig, async (event, ...args: unknown[]) => {
     const root = getRoot(event, args.length === 0)

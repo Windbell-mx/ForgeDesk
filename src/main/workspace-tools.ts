@@ -46,12 +46,21 @@ async function safePath(workspace: string, input: string, allowMissing = false) 
   }
 }
 
-function runGit(cwd: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+function runGit(cwd: string, args: string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolveResult, reject) => {
-    const child = spawn('git', ['-C', cwd, ...args], { shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn('git', ['-C', cwd, ...args], { shell: false, windowsHide: true })
+    child.stdin.on('error', reject)
+    child.stdin.end(input)
     let stdout = ''
     let stderr = ''
-    child.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-1_000_000) })
+    child.stdout.setEncoding('utf8').on('data', chunk => {
+      if (stdout.length + chunk.length > 16_000_000) {
+        child.kill()
+        reject(new Error('Git 输出过大，无法完整读取，请减少更改后重试。'))
+        return
+      }
+      stdout += chunk
+    })
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-16_000) })
     child.once('error', reject)
     child.once('close', code => resolveResult({ code: code ?? 1, stdout, stderr }))
@@ -130,7 +139,7 @@ export async function getGitStatus(workspace: string): Promise<GitStatus> {
   const repo = await gitRoot(workspace)
   if (!repo) return { root: null, branch: '', changes: [], stagedCount: 0 }
   const [branchResult, statusResult] = await Promise.all([
-    runGit(repo, ['symbolic-ref', '--short', '-q', 'HEAD']),
+    runGit(repo, ['symbolic-ref', '-q', 'HEAD']),
     runGit(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all']),
   ])
   if (statusResult.code !== 0) throw new Error(statusResult.stderr.trim() || 'Unable to read Git status')
@@ -143,13 +152,13 @@ export async function getGitStatus(workspace: string): Promise<GitStatus> {
     if (record.length < 4) continue
     const x = record[0] ?? ' '
     const y = record[1] ?? ' '
-    let path = record.slice(3)
-    if (/[RC]/.test(x + y) && records[index + 1]) path = records[++index] ?? path
-    path = [repoPrefix, path].filter(Boolean).join('/')
+    // With -z the destination comes first, followed by the original path.
+    const path = [repoPrefix, record.slice(3)].filter(Boolean).join('/')
+    if (/[RC]/.test(x + y)) index++
     const untracked = x === '?' && y === '?'
     changes.push({ path, status: untracked ? '??' : `${x}${y}`, staged: !untracked && x !== ' ', unstaged: !untracked && y !== ' ', untracked })
   }
-  return { root: repo, branch: branchResult.code === 0 ? branchResult.stdout.trim() : 'detached', changes,
+  return { root: repo, branch: branchResult.code === 0 ? branchResult.stdout.trim().replace(/^refs\/heads\//, '') : 'detached', changes,
     stagedCount: changes.filter(change => change.staged).length }
 }
 async function gitConfigValue(repo: string, key: string): Promise<string> {
@@ -258,20 +267,16 @@ export async function checkGitConnection(workspace: string, inputRemoteUrl: stri
 }
 
 export async function stageGitFiles(workspace: string, paths: string[]): Promise<GitStatus> {
-  if (!Array.isArray(paths) || paths.length < 1 || paths.length > 500 || paths.some(path => typeof path !== 'string')) throw new Error('Select files to stage')
+  if (!Array.isArray(paths) || !paths.length || paths.some(path => typeof path !== 'string')) throw new Error('Select files to stage')
   const status = await getGitStatus(workspace)
   if (!status.root) throw new Error('This workspace is not inside a Git repository')
-  const allowed = new Set(status.changes.map(change => change.path))
-  const args = ['add', '--']
-  for (const path of [...new Set(paths)]) {
-    if (!allowed.has(path)) throw new Error('A selected file is no longer changed; refresh Git status')
-    const { root, target } = await safePath(workspace, path)
-    if (!(await stat(target)).isFile()) throw new Error('Only files can be staged')
-    const repoRelative = relative(status.root, target)
-    if (!inside(status.root, target)) throw new Error('Git path is outside the current repository')
-    args.push(repoRelative)
+  const allowed = new Set(status.changes.filter(change => change.unstaged || change.untracked).map(change => change.path))
+  const selected = [...new Set(paths)]
+  for (const path of selected) {
+    if (!allowed.has(path) || !inside(status.root, resolve(status.root, path))) throw new Error('所选更改已失效，请刷新 Git 状态后重试。')
   }
-  const result = await runGit(status.root, args)
+  // Pass Git's own paths literally, including deletions, without the Windows command-line length limit.
+  const result = await runGit(status.root, ['--literal-pathspecs', 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], selected.join('\0') + '\0')
   if (result.code !== 0) throw new Error(result.stderr.trim() || 'Unable to stage selected files')
   return getGitStatus(workspace)
 }
@@ -283,4 +288,35 @@ export async function commitGitChanges(workspace: string, message: string): Prom
   const result = await runGit(status.root, ['commit', '-m', message.trim()])
   if (result.code !== 0) throw new Error(result.stderr.trim() || 'Git commit failed')
   return getGitStatus(workspace)
+}
+
+export async function pushGitBranch(workspace: string, branch: string): Promise<string> {
+  const repo = await gitRoot(workspace)
+  if (!repo) throw new Error('当前工作区不在 Git 仓库中。')
+  const head = await runGit(repo, ['symbolic-ref', '-q', 'HEAD'])
+  if (head.code !== 0) throw new Error('请先切换到分支再推送。')
+  const ref = head.stdout.trim()
+  if (ref !== 'refs/heads/' + branch) throw new Error('当前分支已切换，请刷新 Git 状态后重试。')
+
+  const upstream = await runGit(repo, ['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', ref])
+  if (upstream.code !== 0) throw new Error('无法读取上游分支。')
+  if (!upstream.stdout) throw new Error('当前分支还没有可推送的提交。')
+  const [name, mergeRef] = upstream.stdout.trim().split('\0')
+  const remote = name || 'origin'
+  const target = mergeRef || ref
+  if (remote === '.' || !target.startsWith('refs/heads/')) throw new Error('请先为当前分支配置远程上游分支。')
+  const url = await runGit(repo, ['remote', 'get-url', '--push', '--', remote])
+  if (url.code !== 0) throw new Error('未找到远程仓库，请在仓库设置中配置 origin 或检查上游分支。')
+
+  const args = ['push', '--porcelain', ...(!name ? ['--set-upstream'] : []), '--', remote, ref + ':' + target]
+  const result = await runGitWithTimeout(repo, args, 120_000)
+  if (result.code === 124) throw new Error('推送超时，请检查网络和远程分支状态后重试。')
+  if (result.code !== 0) {
+    const details = result.stdout + result.stderr
+    if (/non-fast-forward|fetch first/i.test(details)) throw new Error('远程分支有新提交，请先拉取并整合更改再推送。')
+    if (/authentication|permission denied|could not read username|403|terminal prompts disabled/i.test(details)) throw new Error('推送未获授权，请检查 Git 登录状态、SSH 密钥或写入权限。')
+    if (/remote rejected|protected branch/i.test(details)) throw new Error('远程仓库拒绝推送，请检查分支保护规则和写入权限。')
+    throw new Error('推送失败，请检查远程仓库地址、权限和网络连接。')
+  }
+  return remote + '/' + target.slice('refs/heads/'.length)
 }

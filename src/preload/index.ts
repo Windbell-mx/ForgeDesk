@@ -28,6 +28,7 @@ function chatApi(channels: typeof CLAUDE_CHANNELS | typeof CODEX_CHANNELS, works
       gitStatus: () => ipcRenderer.invoke(workspace.gitStatus),
       gitStage: (paths) => ipcRenderer.invoke(workspace.gitStage, paths),
       gitCommit: (message) => ipcRenderer.invoke(workspace.gitCommit, message),
+      gitPush: (cwd, branch) => ipcRenderer.invoke(workspace.gitPush, cwd, branch),
       gitConfig: () => ipcRenderer.invoke(workspace.gitConfig),
       saveGitConfig: (config) => ipcRenderer.invoke(workspace.saveGitConfig, config),
       checkGitConnection: (remoteUrl, useSystemProxy) => ipcRenderer.invoke(workspace.checkGitConnection, remoteUrl, useSystemProxy),

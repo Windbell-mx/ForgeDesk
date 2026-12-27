@@ -46,7 +46,9 @@ export function WorkspacePanel({ api, cwd, onClose, onFileChange, sidebarMode = 
   const [content, setContent] = useState('')
   const [saved, setSaved] = useState('')
   const [git, setGit] = useState<GitStatus>(emptyGit)
-  const [staged, setStaged] = useState<string[]>([])
+  const [selected, setSelected] = useState(new Set<string>())
+  const stageable = useMemo(() => git.changes.filter(change => change.unstaged || change.untracked).map(change => change.path), [git])
+  const allSelected = stageable.length > 0 && selected.size === stageable.length
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -88,7 +90,12 @@ export function WorkspacePanel({ api, cwd, onClose, onFileChange, sidebarMode = 
   }
   async function refreshGit() {
     if (!cwd) { setGit(emptyGit); setError(''); return }
-    try { setGit(await api.gitStatus()); setError('') }
+    try {
+      const status = await api.gitStatus()
+      setGit(status)
+      setSelected(current => new Set(status.changes.filter(change => (change.unstaged || change.untracked) && current.has(change.path)).map(change => change.path)))
+      setError('')
+    }
     catch (reason) { setError(String(reason)) }
   }
   async function openFile(path: string) {
@@ -105,23 +112,39 @@ export function WorkspacePanel({ api, cwd, onClose, onFileChange, sidebarMode = 
     catch (reason) { setError(String(reason)) }
     finally { setBusy(false) }
   }
-  async function stageFiles(paths: string[]) {
-    if (!cwd) return
+  async function stageFiles() {
+    if (!cwd || !selected.size || busy) return
     setBusy(true); setError(''); setNotice('')
-    try { setGit(await api.gitStage(paths)); setStaged([]); setNotice('已更新暂存区') }
-    catch (reason) { setError(String(reason)); await refreshGit() }
+    try { setGit(await api.gitStage([...selected])); setSelected(new Set()); setNotice('已更新暂存区') }
+    catch (reason) { await refreshGit(); setError(String(reason)) }
     finally { setBusy(false) }
   }
-  async function commit() {
-    if (!cwd || !message.trim() || !git.stagedCount || busy) return
+  async function submitGit(action: 'commit' | 'push' | 'commitAndPush') {
+    if (!cwd || busy || (action !== 'push' && (!message.trim() || !git.stagedCount))) return
     setBusy(true); setError(''); setNotice('')
-    try { setGit(await api.gitCommit(message)); setMessage(''); setStaged([]); setNotice('提交完成') }
-    catch (reason) { setError(String(reason)); await refreshGit() }
+    let committed = false
+    try {
+      if (action !== 'push') {
+        setGit(await api.gitCommit(message))
+        committed = true
+        setMessage(''); setSelected(new Set()); setNotice('已提交到本地')
+      }
+      if (action !== 'commit') {
+        setNotice(committed ? '本地提交成功，正在推送…' : '正在推送…')
+        const target = await api.gitPush(cwd, git.branch)
+        setNotice('已推送到 ' + target)
+      }
+    } catch (reason) {
+      setNotice('')
+      await refreshGit()
+      const detail = String(reason).replace(/^Error: Error invoking remote method '[^']+': Error: /, '')
+      setError((committed ? '已提交到本地，推送未完成。可点击“推送”重试。' : '') + detail)
+    }
     finally { setBusy(false) }
   }
 
   useEffect(() => {
-    setDirectory(''); setEntries([]); setFile(''); setContent(''); setSaved(''); setGit(emptyGit); setStaged([]); setError(''); setNotice(''); onFileChange('')
+    setDirectory(''); setEntries([]); setFile(''); setContent(''); setSaved(''); setGit(emptyGit); setSelected(new Set()); setError(''); setNotice(''); onFileChange('')
     if (cwd) { void loadDirectory(''); void refreshGit() }
   }, [cwd])
   useEffect(() => { if (cwd && tab === 'git') void refreshGit() }, [cwd, tab])
@@ -171,18 +194,36 @@ export function WorkspacePanel({ api, cwd, onClose, onFileChange, sidebarMode = 
         </div>
       </>}
     </> : <div className="git-panel">
-      <div className="git-branch"><strong>{git.branch || 'Git'}</strong><div><button type="button" title="仓库设置" aria-label="仓库设置" disabled={!git.root || busy} onClick={() => void openGitConfig()}>&#9881;</button><button type="button" title="刷新 Git 状态" onClick={() => void refreshGit()}>&#8635;</button></div></div>
+      <div className="git-branch"><strong title={git.branch}>{git.branch || 'Git'}</strong><div>
+        <button type="button" title="推送当前分支的本地提交" disabled={!git.root || busy} onClick={() => void submitGit('push')}>推送</button>
+        <button type="button" title="仓库设置" aria-label="仓库设置" disabled={!git.root || busy} onClick={() => void openGitConfig()}>&#9881;</button>
+        <button type="button" title="刷新 Git 状态" disabled={busy} onClick={() => void refreshGit()}>&#8635;</button>
+      </div></div>
       {!git.root ? <p className="workspace-empty">当前工作区不在 Git 仓库中。</p> : <>
         {git.changes.length ? <>
-          <div className="git-section-title"><strong>更改</strong><button type="button" disabled={!staged.length || busy} onClick={() => void stageFiles(staged)}>暂存所选</button></div>
+          <div className="git-section-title">
+            <label><input type="checkbox" aria-label="全选待暂存更改" disabled={!stageable.length || busy} checked={allSelected}
+              ref={input => { if (input) input.indeterminate = selected.size > 0 && !allSelected }}
+              onChange={event => setSelected(new Set(event.target.checked ? stageable : []))} />
+              全选 ({selected.size}/{stageable.length})</label>
+            <button type="button" disabled={!selected.size || busy} onClick={() => void stageFiles()}>暂存所选</button>
+          </div>
           <ul className="git-changes">{git.changes.map(change => <li key={change.path}>
-            <input type="checkbox" aria-label={`暂存 ${change.path}`} checked={staged.includes(change.path)} disabled={busy} onChange={event => setStaged(current => event.target.checked ? [...current, change.path] : current.filter(path => path !== change.path))} />
+            <input type="checkbox" aria-label={`暂存 ${change.path}`} checked={selected.has(change.path)} disabled={busy || !(change.unstaged || change.untracked)} onChange={event => {
+              const next = new Set(selected)
+              if (event.target.checked) next.add(change.path)
+              else next.delete(change.path)
+              setSelected(next)
+            }} />
             <button type="button" title={change.path} onClick={() => { setTab('files'); void openFile(change.path) }}><span>{change.status}</span>{change.path.split('/').pop()}</button>
-            <small>{change.status}</small>
+            <small>{change.staged ? change.unstaged ? '部分暂存' : '已暂存' : change.status}</small>
           </li>)}</ul>
         </> : <p className="workspace-empty">工作区干净，没有待提交的更改。</p>}
-        <div className="commit-box"><label htmlFor="commit-message">提交信息</label><textarea id="commit-message" rows={3} maxLength={200} placeholder="描述这次更改" value={message} onChange={event => setMessage(event.target.value)} />
-          <button type="button" disabled={!message.trim() || !git.stagedCount || busy} onClick={() => void commit()}>提交已暂存更改 <span>({git.stagedCount})</span></button>
+        <div className="commit-box"><label htmlFor="commit-message">提交信息（已暂存 {git.stagedCount} 项）</label><textarea id="commit-message" rows={3} maxLength={200} disabled={busy} placeholder="描述这次更改" value={message} onChange={event => setMessage(event.target.value)} />
+          <div className="git-commit-actions">
+            <button type="button" disabled={!message.trim() || !git.stagedCount || busy} onClick={() => void submitGit('commitAndPush')}>提交并推送</button>
+            <button type="button" disabled={!message.trim() || !git.stagedCount || busy} onClick={() => void submitGit('commit')}>仅本地提交</button>
+          </div>
         </div>
       </>}
     </div>}

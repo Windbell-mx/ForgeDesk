@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { _electron, expect, test, type ElectronApplication, type Page, type TestInfo } from '@playwright/test'
 
@@ -50,7 +50,7 @@ async function submit(page: Page, text: string) {
   await page.getByRole('button', { name: '发送任务' }).click()
 }
 
-async function prepareFixture(info: TestInfo) {
+async function prepareFixture(info: TestInfo, gitDirectory = '') {
   test.skip(!(await access(csc).then(() => true, () => false)), 'Windows .NET Framework 4.x C# compiler required for the protocol fixture')
   const profile = info.outputPath('profile')
   const fixture = info.outputPath('fixture')
@@ -59,10 +59,60 @@ async function prepareFixture(info: TestInfo) {
   await promisify(execFile)(csc, ['/nologo', '/target:exe', '/r:System.Web.Extensions.dll', `/out:${join(fixture, 'codex.exe')}`,
     resolve('tests/fixtures/CodexProtocolFixture.cs')], { windowsHide: true, timeout: 10_000 })
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'path'))
-  const env = { ...cleanEnv, Path: `${fixture};${join(process.env.SystemRoot ?? 'C:/Windows', 'System32')}`, FORGEDESK_FIXTURE_HOME: fixture }
+  const env = { ...cleanEnv, Path: [fixture, join(process.env.SystemRoot ?? 'C:/Windows', 'System32'), gitDirectory].filter(Boolean).join(';'), FORGEDESK_FIXTURE_HOME: fixture }
   const launch = () => _electron.launch({ executablePath, env, args: [`--user-data-dir=${profile}`] })
   return { launch, cwd }
 }
+
+test('Git panel selects all, retries a failed push and publishes the next commit', async ({}, info) => {
+  const executable = (await promisify(execFile)('where.exe', ['git.exe'])).stdout.split(/\r?\n/)[0]!
+  const { launch, cwd } = await prepareFixture(info, dirname(executable))
+  const remote = info.outputPath('remote.git')
+  const git = async (...args: string[]) => (await promisify(execFile)(executable, args, { cwd, windowsHide: true })).stdout.trim()
+  await git('init', '-b', 'main')
+  await git('config', 'user.name', 'ForgeDesk Test')
+  await git('config', 'user.email', 'test@example.com')
+  await git('config', 'commit.gpgSign', 'false')
+  await git('init', '--bare', remote)
+  await writeFile(join(cwd, 'one.txt'), 'one')
+  await writeFile(join(cwd, 'two.txt'), 'two')
+  const app = await launch()
+  try {
+    const page = await app.firstWindow()
+    await pickDirectory(app, page, cwd)
+    await page.getByRole('button', { name: '显示工作区侧栏' }).click()
+    await page.getByRole('button', { name: /^Git/ }).click()
+    const all = page.getByRole('checkbox', { name: '全选待暂存更改' })
+    const stage = page.getByRole('button', { name: '暂存所选' })
+    const submit = page.getByRole('button', { name: '提交并推送' })
+    const panel = page.locator('.workspace-panel')
+    await all.check()
+    await expect(panel.locator('.git-changes input:checked')).toHaveCount(2)
+    await page.getByRole('checkbox', { name: '暂存 one.txt' }).uncheck()
+    await expect(all).toBeChecked({ indeterminate: true })
+    await all.check()
+    await all.uncheck()
+    await expect(stage).toBeDisabled()
+    await all.check()
+    await stage.click()
+    await expect(panel.getByText('已暂存', { exact: true })).toHaveCount(2)
+    await page.getByLabel(/提交信息/).fill('first')
+    await submit.click()
+    await expect(panel.getByRole('alert')).toContainText('已提交到本地，推送未完成')
+    await git('remote', 'add', 'origin', remote)
+    await page.getByRole('button', { name: '推送', exact: true }).click()
+    await expect(panel.getByRole('status')).toHaveText('已推送到 origin/main')
+    await writeFile(join(cwd, 'one.txt'), 'edited')
+    await panel.getByTitle('刷新 Git 状态').click()
+    await all.check()
+    await stage.click()
+    await page.getByLabel(/提交信息/).fill('second')
+    await submit.click()
+    await expect(panel.getByRole('status')).toHaveText('已推送到 origin/main')
+    expect(await git('-C', remote, 'log', '--format=%s', 'main')).toBe('second\nfirst')
+    expect(await git('-C', remote, 'show', 'main:one.txt')).toBe('edited')
+  } finally { await app.close() }
+})
 
 test('workbench keeps editors and independent PowerShell processes across tabs and workspaces', async ({}, info) => {
   const { launch, cwd } = await prepareFixture(info)
