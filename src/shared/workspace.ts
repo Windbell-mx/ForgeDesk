@@ -8,8 +8,11 @@ export const workspaceChannels = (kind: 'codex' | 'claude') => ({
   shellAck: 'forgedesk:' + kind + ':workspace:shell-ack',
   list: 'forgedesk:' + kind + ':workspace:list',
   read: 'forgedesk:' + kind + ':workspace:read',
+  image: 'forgedesk:' + kind + ':workspace:image',
+  openLink: 'forgedesk:' + kind + ':workspace:open-link',
   write: 'forgedesk:' + kind + ':workspace:write',
   gitStatus: 'forgedesk:' + kind + ':workspace:git-status',
+  gitDiff: 'forgedesk:' + kind + ':workspace:git-diff',
   gitStage: 'forgedesk:' + kind + ':workspace:git-stage',
   gitCommit: 'forgedesk:' + kind + ':workspace:git-commit',
   gitPush: 'forgedesk:' + kind + ':workspace:git-push',
@@ -19,7 +22,9 @@ export const workspaceChannels = (kind: 'codex' | 'claude') => ({
 } as const)
 
 export interface WorkspaceEntry { name: string; path: string; directory: boolean; size?: number }
-export interface GitChange { path: string; status: string; staged: boolean; unstaged: boolean; untracked: boolean }
+export interface GitChange { path: string; originalPath?: string; status: string; staged: boolean; unstaged: boolean; untracked: boolean }
+// null means the file does not exist on that side. Empty files have an empty string.
+export interface FileComparison { before: string | null; after: string | null; originalPath?: string }
 export interface GitStatus { root: string | null; branch: string; changes: GitChange[]; stagedCount: number }
 export interface GitConfig { root: string | null; remoteUrl: string; userName: string; userEmail: string; useSystemProxy: boolean; systemProxy: string }
 export interface GitConfigInput { remoteUrl: string; userName: string; userEmail: string; useSystemProxy: boolean }
@@ -35,8 +40,11 @@ export interface WorkspaceApi {
   onShellEvent: (id: string, listener: (event: ShellEvent) => void) => () => void
   list: (path?: string) => Promise<WorkspaceEntry[]>
   read: (path: string, cwd: string) => Promise<string>
+  image: (path: string, cwd: string) => Promise<string>
+  openLink: (url: string) => Promise<void>
   write: (path: string, content: string, cwd: string) => Promise<void>
   gitStatus: () => Promise<GitStatus>
+  gitDiff: (path: string, cwd: string) => Promise<FileComparison>
   gitStage: (paths: string[]) => Promise<GitStatus>
   gitCommit: (message: string) => Promise<GitStatus>
   gitPush: (cwd: string, branch: string) => Promise<string>

@@ -10,6 +10,8 @@ import type { Approval, ChatModel, ChatSnapshot, Decision, ModelSelection, Sessi
 import { locateCli, type Launcher } from './cli'
 import { readClaudeHistory } from './claude-history'
 import { ClaudeLines, ClaudeMessages, isSessionId } from './claude-stream'
+import { claudeInput } from '../shared/attachments'
+import { TurnChanges } from './turn-changes'
 import { array, dict, string, type Dict } from './codex-rpc'
 import type { IndexedSession, SessionStore } from './session-store'
 
@@ -55,9 +57,10 @@ interface Run {
   result?: 'completed' | 'failed'
   usageRecorded?: boolean
   denied: boolean
-  initialization?: { id: string; text: string; timer: ReturnType<typeof setTimeout> }
+  initialization?: { id: string; text: string; images?: string[]; timer: ReturnType<typeof setTimeout> }
   approvals: Map<string, { requestId: string; input: Dict; view: Approval }>
   commands: Map<string, string>
+  edits: Map<string, Dict>
   seenRequests: Set<string>
   startedAt: number
 }
@@ -82,10 +85,13 @@ function reply(run: Run, requestId: string, response: Dict) {
 
 export class ClaudeWorkspace {
   private revision = 0
+  onChange?: () => void
+  private changed() { this.revision++; this.onChange?.() }
   private locked = false
   private stopped = false
   private selected?: IndexedSession
   private cli?: ClaudeCli
+  private detectedAt = 0
   private active?: Run
   private messages = new ClaudeMessages()
   private notices: string[] = []
@@ -95,7 +101,9 @@ export class ClaudeWorkspace {
     private readonly confirmDirectory: (cwd: string) => Promise<boolean>,
     private readonly detect = detectClaude, private readonly launch = launchClaude) {}
 
-  get busy() { return this.locked || !!this.active }
+  changes?: TurnChanges
+  trackChanges() { this.changes = new TurnChanges(() => { this.changed() }) }
+  get busy() { return this.locked || !!this.active || !!this.changes?.busy }
   get selectedCwd() { return this.selected?.cwd }
 
   renameSession(id: string, title: string) {
@@ -104,13 +112,14 @@ export class ClaudeWorkspace {
     this.store.rename(id, title)
     if (this.selected?.id === id) this.selected.title = title
     auditEvent({ category: 'session', agent: 'claude', action: '重命名会话', sessionId: id, sessionTitle: title, details: { previousTitle: session?.title } })
-    this.revision++
+    this.changed()
   }
 
   deleteSession(id: string) {
     if (this.busy) throw new Error('请等待当前操作结束。')
     const session = this.store.get(id)
     this.store.delete(id)
+    this.changes?.forget(id)
     auditEvent({ category: 'session', agent: 'claude', action: '删除会话', sessionId: id, sessionTitle: session?.title })
     if (this.selected?.id === id) {
       this.selected = undefined
@@ -118,7 +127,7 @@ export class ClaudeWorkspace {
       this.messages = new ClaudeMessages()
       this.notices = []
     }
-    this.revision++
+    this.changed()
   }
 
   snapshot(after?: number): ChatSnapshot | null {
@@ -129,6 +138,8 @@ export class ClaudeWorkspace {
       canInterrupt: !!this.active && !this.active.interrupting && !this.active.malformed && !this.active.result,
       execution: this.selected ? this.store.latestExecution(this.selected.id) : null,
       items: [...this.messages.items], limitedHistory: this.messages.limited,
+      turns: this.selected ? this.store.turns(this.selected.id, this.messages.items)
+        .map(turn => ({ ...turn, changes: this.changes?.summary(turn.id) })) : [],
       approvals: this.active ? [...this.active.approvals.values()].map(item => item.view) : [], notices: [...this.notices],
       models: this.cli?.effort ? CLAUDE_MODELS : CLAUDE_MODELS.map(item => ({ ...item, efforts: [], defaultEffort: '' })),
       approvalModes: this.cli?.permissionMode ? [
@@ -145,8 +156,8 @@ export class ClaudeWorkspace {
   private async exclusive(operation: () => Promise<void>) {
     if (this.stopped || this.busy) throw new Error('请先等待当前操作结束。')
     this.locked = true
-    this.revision++
-    try { await operation() } finally { this.locked = false; this.revision++ }
+    this.changed()
+    try { await operation() } finally { this.locked = false; this.changed() }
   }
 
   create(pickDirectory: () => Promise<string | undefined>) {
@@ -169,7 +180,9 @@ export class ClaudeWorkspace {
     const cwd = await realpath(input)
     if (!(await stat(cwd)).isDirectory() || (existing && cwd !== existing.cwd)) throw new Error('所选工作目录已变更，请重新选择。')
     if (existing?.threadId && !isSessionId(existing.threadId)) throw new Error('原生 Claude 会话标识无效。')
-    const cli = await this.detect()
+    const cached = this.cli && Date.now() - this.detectedAt < 300_000
+    const cli = cached && this.cli ? this.cli : await this.detect()
+    if (!cached) this.detectedAt = Date.now()
     const messages = existing?.threadId
       ? await readClaudeHistory(cwd, existing.threadId).catch(() => new ClaudeMessages()) : new ClaudeMessages()
     if (this.stopped) return
@@ -183,15 +196,18 @@ export class ClaudeWorkspace {
     if (!cli.partial) this.notices.push('此版本不提供逐字流式输出，将按完整消息显示。')
   }
 
-  send(text: string, selection?: ModelSelection) {
+  send(text: string, selection?: ModelSelection, images?: string[]) {
     return this.exclusive(async () => {
       const session = this.selected
       if (!session || !this.cli) throw new Error('请先打开 Claude 会话。')
+      if (images?.length && !this.cli.hostApproval) throw new Error('当前 Claude CLI 不支持结构化图片输入，请更新或移除图片。')
       if (!this.trusted && !await this.confirmDirectory(session.cwd)) throw new Error('已取消发送，草稿已保留。')
       if (this.stopped) return
       if (await realpath(session.cwd) !== session.cwd) throw new Error('工作目录已变更，请重新选择。')
       if (this.stopped) return
       this.trusted = true
+      if (this.changes) await this.changes.begin(session.cwd)
+      if (this.stopped) return
       const firstMessageTitle = this.store.titleFromFirstMessage(session.id, text)
       if (firstMessageTitle) session.title = firstMessageTitle
       const execution = this.store.begin(session.id)
@@ -211,19 +227,19 @@ export class ClaudeWorkspace {
         throw new Error('无法启动 Claude Code CLI。')
       }
       const run: Run = { child, session, execution, interrupting: false, malformed: false, denied: false,
-        approvals: new Map(), commands: new Map(), seenRequests: new Set(), startedAt: Date.now() }
+        approvals: new Map(), commands: new Map(), edits: new Map(), seenRequests: new Set(), startedAt: Date.now() }
       log.info('Claude request started', { sessionId: session.id, executionId: execution, cwd: session.cwd, model: selected?.model, effort: selected?.effort, approvalMode: selected?.approvalMode, promptLength: text.length, pid: child.pid })
       auditEvent({ category: 'request', agent: 'claude', action: '请求已发送', sessionId: session.id, sessionTitle: session.title, executionId: execution, details: { model: selected?.model, effort: selected?.effort, approvalMode: selected?.approvalMode } })
       this.active = run
       this.notices = []
       if (!this.cli.hostApproval) this.notices.push('此版本不支持应用内审批，需确认的操作不会由 ForgeDesk 放行。')
-      this.messages.user(text)
+      this.messages.user(text, run.startedAt, execution)
       const lines = new ClaudeLines(frame => this.onFrame(run, frame))
       const fail = () => {
         if (this.active !== run || run.interrupting || run.malformed) return
         run.malformed = true
         run.approvals.clear()
-        this.revision++
+        this.changed()
         child.kill()
       }
       child.stdout.on('data', (chunk: Buffer) => {
@@ -236,7 +252,7 @@ export class ClaudeWorkspace {
         log.error('Claude process error', { sessionId: session.id, executionId: execution, pid: child.pid, error: error.message })
         if (this.active !== run) return
         if (!child.pid) this.finish(run, 'failed', '无法启动 Claude Code CLI，请检查本机安装。')
-        else { this.notices = ['Claude 进程出现错误，请检查任务状态。']; this.revision++ }
+        else { this.notices = ['Claude 进程出现错误，请检查任务状态。']; this.changed() }
       })
       child.once('close', (code) => {
         log.info('Claude process closed', { sessionId: session.id, executionId: execution, pid: child.pid, exitCode: code, result: run.result, elapsedMs: Date.now() - run.startedAt })
@@ -253,7 +269,7 @@ export class ClaudeWorkspace {
       // The prompt is never placed on the process command line or interpreted by a shell.
       if (this.cli.hostApproval) {
         const id = randomUUID()
-        run.initialization = { id, text, timer: setTimeout(fail, 12_000) }
+        run.initialization = { id, text, images, timer: setTimeout(fail, 12_000) }
         writeFrame(run, { type: 'control_request', request_id: id, request: { subtype: 'initialize', hooks: {} } })
       } else child.stdin.end(text, 'utf8')
     })
@@ -266,7 +282,7 @@ export class ClaudeWorkspace {
       if (!init || response.request_id !== init.id || response.subtype !== 'success') throw new Error('Claude 审批通道初始化失败。')
       clearTimeout(init.timer)
       run.initialization = undefined
-      writeFrame(run, { type: 'user', message: { role: 'user', content: [{ type: 'text', text: init.text }] }, parent_tool_use_id: null, session_id: '' })
+      writeFrame(run, { type: 'user', message: { role: 'user', content: claudeInput(init.text, init.images) }, parent_tool_use_id: null, session_id: '' })
       return
     }
     if (frame.type === 'control_cancel_request') {
@@ -309,7 +325,7 @@ export class ClaudeWorkspace {
 
   private updateApprovalStatus(run: Run) {
     this.store.setStatus(run.session.id, run.execution, run.approvals.size ? 'waiting_approval' : 'running', null, false)
-    this.revision++
+    this.changed()
   }
 
   decide(token: string, decision: Decision) {
@@ -340,7 +356,7 @@ export class ClaudeWorkspace {
     if (frame.type === 'control_request' || frame.type === 'control_response' || frame.type === 'control_cancel_request') {
       if (!this.cli?.hostApproval) throw new Error('未建立 Claude 审批通道。')
       this.onControl(run, frame)
-      this.revision++
+      this.changed()
       return
     }
     const id = string(frame.session_id)
@@ -359,6 +375,9 @@ export class ClaudeWorkspace {
           .reduce<number>((sum, value) => sum + (Number.isSafeInteger(value) && (value as number) > 0 ? value as number : 0), 0)
         const output = Number.isSafeInteger(usage.output_tokens) && (usage.output_tokens as number) > 0 ? usage.output_tokens as number : 0
         this.store.addTokenUsage(run.session.id, input, output)
+        if (Number.isSafeInteger(usage.input_tokens) && Number.isSafeInteger(usage.output_tokens)) {
+          this.store.recordTokens(run.execution, input + output)
+        }
         run.usageRecorded = true
       }
       run.result = !frame.is_error && frame.subtype === 'success' ? 'completed' : 'failed'
@@ -372,6 +391,9 @@ export class ClaudeWorkspace {
     if (frame.type === "assistant") {
       for (const value of array(dict(frame.message).content)) {
         const block = dict(value)
+        if (block.type === 'tool_use' && ['Write', 'Edit', 'MultiEdit'].includes(string(block.name))) {
+          if (string(block.id)) run.edits.set(string(block.id), dict(block.input))
+        }
         if (block.type !== "tool_use" || block.name !== "Bash") continue
         const input = dict(block.input)
         const command = string(input.command)
@@ -388,6 +410,16 @@ export class ClaudeWorkspace {
         const block = dict(value)
         if (block.type !== "tool_result") continue
         const itemId = string(block.tool_use_id)
+        const edit = run.edits.get(itemId)
+        if (edit && !block.is_error) {
+          const path = string(edit.file_path)
+          if (typeof edit.content === 'string') this.changes?.report(run.session.cwd, path, { content: edit.content })
+          else for (const part of Array.isArray(edit.edits) ? edit.edits.map(dict) : [edit]) {
+            this.changes?.report(run.session.cwd, path, { old: string(part.old_string), replacement: string(part.new_string), all: part.replace_all === true })
+          }
+        }
+        run.edits.delete(itemId)
+        if (!run.commands.has(itemId)) continue
         const exitCode = resultInfo.exitCode
         const status = block.is_error === true ? 'failed' : 'completed'
         log.info("Claude command finished", { sessionId: run.session.id, executionId: run.execution, itemId,
@@ -398,7 +430,7 @@ export class ClaudeWorkspace {
       }
     }
     this.messages.accept(frame)
-    this.revision++
+    this.changed()
   }
 
   private finish(run: Run, status: SessionStatus, notice?: string) {
@@ -406,12 +438,13 @@ export class ClaudeWorkspace {
     auditEvent({ category: 'request', agent: 'claude', action: '请求结束', sessionId: run.session.id, sessionTitle: run.session.title, executionId: run.execution, details: { status, elapsedMs: Date.now() - run.startedAt } })
     if (run.initialization) clearTimeout(run.initialization.timer)
     this.active = undefined
+    if (!this.stopped) void this.changes?.finish(run.session.cwd, run.session.id, run.execution)
     this.messages.finish(status === 'completed')
     this.notices = notice ? [notice] : []
     if (run.denied) this.notices.push('Claude 有操作未获授权。')
     try { this.store.setStatus(run.session.id, run.execution, status, null, true) }
     catch { this.notices.push('未能保存执行状态，请检查本地存储。') }
-    this.revision++
+    this.changed()
   }
 
   interrupt() {
@@ -422,13 +455,14 @@ export class ClaudeWorkspace {
     for (const pending of run.approvals.values()) this.messages.commandStatus(pending.view.itemId, 'cancelled')
     run.approvals.clear()
     this.notices = ['正在终止 Claude 进程，等待进程退出。']
-    this.revision++
+    this.changed()
   }
 
   disconnectForUpdate() {
     if (this.busy) throw new Error('Claude 正在运行。')
+    this.detectedAt = 0
     this.cli = undefined
-    this.revision++
+    this.changed()
   }
 
   stop() {

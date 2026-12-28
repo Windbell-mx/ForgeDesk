@@ -1,6 +1,10 @@
-import type { WorkspaceApi } from './workspace'
+import type { FileComparison, WorkspaceApi } from './workspace'
 export const CODEX_CHANNELS = {
   snapshot: 'forgedesk:codex:snapshot',
+  update: 'forgedesk:codex:update',
+  export: 'forgedesk:codex:export',
+  diff: 'forgedesk:codex:diff',
+  undo: 'forgedesk:codex:undo',
   create: 'forgedesk:codex:create',
   resume: 'forgedesk:codex:resume',
   send: 'forgedesk:codex:send',
@@ -23,6 +27,10 @@ export interface CodexSandboxApi {
 
 export const CLAUDE_CHANNELS = {
   snapshot: 'forgedesk:claude:snapshot',
+  update: 'forgedesk:claude:update',
+  export: 'forgedesk:claude:export',
+  diff: 'forgedesk:claude:diff',
+  undo: 'forgedesk:claude:undo',
   create: 'forgedesk:claude:create',
   resume: 'forgedesk:claude:resume',
   send: 'forgedesk:claude:send',
@@ -47,6 +55,9 @@ export interface TimelineItem {
   kind: 'user' | 'agent' | 'command' | 'files' | 'diff' | 'tool' | 'reasoningSummary'
   title: string
   text: string
+  timestamp?: number // Unix milliseconds
+  executionId?: string
+  turnEndFallback?: boolean
   status?: string
   command?: { line: string; cwd?: string; exitCode?: number }
 }
@@ -56,6 +67,11 @@ export interface ChatExecution {
   startedAt: number
   endedAt: number | null
 }
+export interface FileChangeSummary {
+  limited: boolean
+  files: { path: string; status: string; confirmed: boolean; restored: boolean }[]
+}
+export interface TurnStats extends ChatExecution { turnId: string; tokens: number | null; changes?: FileChangeSummary }
 export interface Approval {
   token: string
   kind: 'command' | 'files'
@@ -74,6 +90,7 @@ export interface ChatSnapshot {
   busy: boolean
   canInterrupt: boolean
   execution: ChatExecution | null
+  turns: TurnStats[]
   notices: string[]
   items: TimelineItem[]
   approvals: Approval[]
@@ -90,9 +107,13 @@ export interface ModelSelection { model: string; effort: string; approvalMode?: 
 export interface ChatApi {
   workspace: WorkspaceApi
   snapshot: (after?: number) => Promise<ChatSnapshot | null>
+  onUpdate: (listener: (state: import('./chat-update').ChatUpdate) => void) => () => void
+  exportMarkdown: (sessionId: string) => Promise<boolean>
+  diff: (sessionId: string, executionId: string, path: string) => Promise<FileComparison>
+  undo: (sessionId: string, executionId: string, path: string | null) => Promise<string[]>
   create: () => Promise<void>
   resume: (sessionId: string) => Promise<void>
-  send: (text: string, selection?: ModelSelection) => Promise<void>
+  send: (text: string, selection?: ModelSelection, images?: string[]) => Promise<void>
   interrupt: () => Promise<void>
   renameSession: (sessionId: string, title: string) => Promise<void>
   deleteSession: (sessionId: string) => Promise<void>

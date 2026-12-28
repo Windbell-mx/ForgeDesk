@@ -232,6 +232,62 @@ it('invalidates stale file approvals when the pending patch changes', async () =
   expect(server.messages).toContainEqual({ id: 'file-1', result: { decision: 'accept' } })
 })
 
+it('keeps each reply time through streaming, native user echo, restart and session deletion', async () => {
+  const server = await open()
+  const sending = workspace.send('question')
+  const start = await server.request('turn/start')
+  const context = { threadId: 'thread-a', turnId: 'one' }
+  server.reply(start.id, { turn: turn('one', 'inProgress') })
+  await sending
+  const sentAt = state().execution!.startedAt
+  const user = { id: 'u', type: 'userMessage', content: [{ type: 'text', text: 'question' }] }
+  const first = { id: 'a', type: 'agentMessage', text: 'first' }
+  const second = { id: 'b', type: 'agentMessage', text: 'second' }
+  server.notice('item/completed', { ...context, item: user })
+  server.notice('item/agentMessage/delta', { ...context, itemId: first.id, delta: 'fir' })
+  const firstTime = state().items[1]!.timestamp
+  expect(firstTime).toEqual(expect.any(Number))
+  server.notice('item/completed', { ...context, item: first })
+  server.notice('item/completed', { ...context, item: second })
+  server.notice('turn/completed', { threadId: context.threadId, turn: turn('one', 'completed') })
+  const times = state().items.map(item => item.timestamp)
+  expect(times).toEqual([sentAt, firstTime, expect.any(Number)])
+
+  const id = session().id
+  workspace.stop()
+  workspace = makeWorkspace()
+  connections.length = 0
+  const resuming = workspace.resume(id)
+  const reopened = await handshake()
+  reopened.reply((await reopened.request('thread/resume')).id, { thread: thread(context.threadId) })
+  reopened.reply((await reopened.request('thread/items/list')).id, {
+    data: [second, first, user].map(item => ({ turnId: context.turnId, item })),
+  })
+  await resuming
+  expect(state().items.map(item => item.timestamp)).toEqual(times)
+  expect(db.prepare('SELECT count(*) FROM reply_times').pluck().get()).toBe(2)
+  workspace.deleteSession(id)
+  expect(db.prepare('SELECT count(*) FROM reply_times').pluck().get()).toBe(0)
+})
+
+it('uses native timestamps and limits a legacy turn end time to the last reply', async () => {
+  const indexed = store.create(cwd, 'thread-a')
+  const resuming = workspace.resume(indexed.id)
+  const server = await handshake()
+  server.reply((await server.request('thread/resume')).id, { thread: { ...thread('thread-a'), historyMode: 'legacy' } })
+  server.reply((await server.request('thread/read')).id, { thread: { id: 'thread-a', turns: [{
+    id: 'one', startedAt: 1800000000, completedAt: 1800000060, items: [
+      { id: 'u', type: 'userMessage', content: [{ type: 'text', text: 'question' }] },
+      { id: 'a', type: 'agentMessage', text: 'first', createdAt: 1800000012345 },
+      { id: 'b', type: 'agentMessage', text: 'progress' },
+      { id: 'c', type: 'agentMessage', text: 'last' },
+    ],
+  }] } })
+  await resuming
+  expect(state().items.map(item => item.timestamp)).toEqual([1800000000000, 1800000012345, undefined, 1800000060000])
+  expect(state().items.at(-1)?.turnEndFallback).toBe(true)
+})
+
 it('restores only native history after an unacknowledged disconnect, without replaying a task', async () => {
   let server = await open()
   const sent = expect(workspace.send('never retry automatically')).rejects.toThrow()
@@ -260,6 +316,7 @@ it('restores only native history after an unacknowledged disconnect, without rep
   ] })
   await resuming
   expect(state().items.map((item) => item.text)).toEqual(['saved question', 'saved answer'])
+  expect(state().items.map((item) => item.timestamp)).toEqual([undefined, undefined])
   expect(state().limitedHistory).toBe(true)
   expect(session().status).toBe('unknown')
   expect(server.messages).toEqual([])
@@ -289,4 +346,19 @@ it.each([true, false])('rebinds a missing native rollout only with no execution 
   await completed
   expect(store.get(indexed.id)?.threadId).toBe(empty ? 'thread-b' : 'thread-a')
   expect(server.messages).toEqual([])
+})
+
+it('stores per-turn totals as the difference of cumulative usage, not the last sample', async () => {
+  const server = await open()
+  for (const total of [120, 165]) {
+    const sending = workspace.send('test')
+    const id = String(total)
+    server.reply((await server.request('turn/start')).id, { turn: turn(id, 'inProgress') })
+    await sending
+    server.notice('thread/tokenUsage/updated', { threadId: 'thread-a', turnId: id,
+      tokenUsage: { total: { totalTokens: total, inputTokens: total - 20, outputTokens: 20 } } })
+    server.notice('turn/completed', { threadId: 'thread-a', turn: turn(id, 'completed') })
+  }
+  expect(state().turns.map(t => t.tokens)).toEqual([45, 120])
+  expect(state().turns.every(t => t.endedAt !== null && t.endedAt >= t.startedAt)).toBe(true)
 })

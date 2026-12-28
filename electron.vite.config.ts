@@ -18,7 +18,7 @@ export default defineConfig({
         tag: 'meta', injectTo: 'head-prepend', attrs: {
           'http-equiv': 'Content-Security-Policy',
           // xterm creates per-terminal style elements for character metrics and ANSI colors.
-          content: "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'",
+          content: "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; img-src 'self' data: https:; base-uri 'none'; form-action 'none'",
         },
       }],
     }],

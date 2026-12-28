@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process'
 import { readdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
-import type { GitChange, GitConfig, GitConfigInput, GitStatus, WorkspaceEntry } from '../shared/workspace'
+import type { FileComparison, GitChange, GitConfig, GitConfigInput, GitStatus, WorkspaceEntry } from '../shared/workspace'
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024
 const ignoredDirectories = new Set(['.git', 'node_modules'])
@@ -118,6 +118,15 @@ export async function listWorkspaceFiles(workspace: string, directory = ''): Pro
   return result.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name)).slice(0, 500)
 }
 
+export async function readWorkspaceImage(workspace: string, path: string) {
+  const { target } = await safePath(workspace, path)
+  const info = await stat(target)
+  const extension = target.match(/\.(png|jpe?g|gif|webp)$/i)?.[1]?.toLowerCase()
+  if (!extension || !info.isFile() || info.size > MAX_FILE_BYTES * 2) throw new Error('图片类型或大小不支持。')
+  const data = await readFile(target)
+  return 'data:image/' + (extension === 'jpg' ? 'jpeg' : extension) + ';base64,' + data.toString('base64')
+}
+
 export async function readWorkspaceFile(workspace: string, path: string): Promise<string> {
   const { target } = await safePath(workspace, path)
   const info = await stat(target)
@@ -154,9 +163,9 @@ export async function getGitStatus(workspace: string): Promise<GitStatus> {
     const y = record[1] ?? ' '
     // With -z the destination comes first, followed by the original path.
     const path = [repoPrefix, record.slice(3)].filter(Boolean).join('/')
-    if (/[RC]/.test(x + y)) index++
+    const originalPath = /[RC]/.test(x + y) ? records[++index] : undefined
     const untracked = x === '?' && y === '?'
-    changes.push({ path, status: untracked ? '??' : `${x}${y}`, staged: !untracked && x !== ' ', unstaged: !untracked && y !== ' ', untracked })
+    changes.push({ path, originalPath, status: untracked ? '??' : `${x}${y}`, staged: !untracked && x !== ' ', unstaged: !untracked && y !== ' ', untracked })
   }
   return { root: repo, branch: branchResult.code === 0 ? branchResult.stdout.trim().replace(/^refs\/heads\//, '') : 'detached', changes,
     stagedCount: changes.filter(change => change.staged).length }
@@ -319,4 +328,46 @@ export async function pushGitBranch(workspace: string, branch: string): Promise<
     throw new Error('推送失败，请检查远程仓库地址、权限和网络连接。')
   }
   return remote + '/' + target.slice('refs/heads/'.length)
+}
+
+function comparisonText(bytes: Buffer) {
+  const text = bytes.toString('utf8')
+  if (bytes.includes(0) || !Buffer.from(text).equals(bytes)) throw new Error('仅支持对比 UTF-8 文本文件。')
+  return text
+}
+
+async function headText(repo: string, path: string) {
+  const head = await runGit(repo, ['rev-parse', '--verify', 'HEAD'])
+  if (head.code !== 0) return null
+  // Look up a literal path once and read the immutable blob, even if HEAD moves afterwards.
+  const tree = await runGit(repo, ['--literal-pathspecs', 'ls-tree', '-z', '-l', head.stdout.trim(), '--', path])
+  if (tree.code !== 0) throw new Error('无法读取 Git 原版。')
+  if (!tree.stdout) return null
+  const entry = /^100\d{3} blob ([a-f0-9]+)\s+(\d+)\t/.exec(tree.stdout)
+  if (!entry || Number(entry[2]) > MAX_FILE_BYTES) throw new Error('仅支持对比不超过 2 MB 的普通文件。')
+  const { stdout } = await promisify(execFile)('git', ['cat-file', 'blob', entry[1]!], {
+    cwd: repo, windowsHide: true, encoding: 'buffer', maxBuffer: MAX_FILE_BYTES,
+  })
+  return comparisonText(stdout)
+}
+
+export async function gitFileDiff(cwd: string, path: string): Promise<FileComparison> {
+  const status = await getGitStatus(cwd)
+  const file = status.changes.find(change => change.path === path)
+  if (!status.root || !file) throw new Error('文件变更已失效，请刷新 Git 状态。')
+  const repoPath = file.originalPath ?? path
+  if (!inside(status.root, resolve(status.root, repoPath))) throw new Error('文件超出仓库范围。')
+  const before = await headText(status.root, repoPath)
+  let after: string | null = null
+  try {
+    const { root, target } = await safePath(cwd, path)
+    const info = await stat(target)
+    if (resolve(root, path) !== target || !info.isFile() || info.size > MAX_FILE_BYTES) {
+      throw new Error('仅支持对比不超过 2 MB 的普通文件。')
+    }
+    after = comparisonText(await readFile(target))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !file.status.includes('D')) throw error
+  }
+  return { before, after, originalPath: file.originalPath }
 }

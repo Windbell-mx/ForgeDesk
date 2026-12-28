@@ -100,6 +100,27 @@ internal static class CodexProtocolFixture {
                     History.Insert(0, Obj("turnId", active, "item", user));
                     Note("item/completed", Obj("threadId", ThreadId, "turnId", active, "item", user));
                     Reply(id, Obj("turn", Turn("inProgress")));
+                    if (sentText.StartsWith("FEATURE_")) {
+                        if (sentText.StartsWith("FEATURE_IMAGE") && (input.Count != 2 ||
+                            (string)((Dictionary<string, object>)input[1])["type"] != "image")) return 15;
+                        if (sentText.StartsWith("FEATURE_EDIT")) {
+                            string target = Path.Combine(cwd, "example.txt");
+                            File.WriteAllText(target, "agent change");
+                            Note("item/completed", Obj("threadId", ThreadId, "turnId", active, "item",
+                                Obj("type", "fileChange", "id", "edit", "status", "completed",
+                                    "changes", new object[] { Obj("path", target, "diff", "-original\n+agent change") })));
+                        }
+                        if (sentText.StartsWith("FEATURE_LONG")) {
+                            for (int n = 0; n < 65; n++) {
+                                Note("item/completed", Obj("threadId", ThreadId, "turnId", active, "item",
+                                    Obj("type", "agentMessage", "id", "row-" + n, "text", "Long row number " + n + ".")));
+                            }
+                        }
+                        Note("thread/tokenUsage/updated", Obj("threadId", ThreadId, "turnId", active,
+                            "tokenUsage", Obj("total", Obj("inputTokens", turns * 10, "outputTokens", turns * 5, "totalTokens", turns * 15))));
+                        Finish("completed", "## Sample\n\n|A|B|\n|---|---|\n|1|2|\n\nOpen `example.txt`");
+                        break;
+                    }
                     if (sentText == "approval sample") {
                         Note("item/reasoning/summaryTextDelta", Obj("threadId", ThreadId, "turnId", active, "itemId", "reasoning", "summaryIndex", 0, "delta", "FIXTURE_SUMMARY"));
                         Note("item/completed", Obj("threadId", ThreadId, "turnId", active, "item", Obj("type", "reasoning", "id", "reasoning",

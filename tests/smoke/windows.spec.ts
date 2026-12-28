@@ -33,7 +33,7 @@ test('packaged window isolates Renderer, opens SQLite and runs Windows PTY', asy
 
     await page.getByRole('button', { name: /环境诊断/ }).click()
     await expect(page.getByRole('heading', { name: /^环境诊断/ })).toBeVisible()
-    await expect(page.getByTestId('database-status')).toHaveText('SQLite · 结构版本 2')
+    await expect(page.getByTestId('database-status')).toHaveText('SQLite · 结构版本 4')
     for (const kind of ['codex', 'claude']) await expect(page.getByTestId(`agent-${kind}`)).toContainText('未检测到')
     expect(await page.evaluate(() => ({
       require: typeof globalThis.require,
@@ -110,7 +110,7 @@ test('packaged window isolates Renderer, opens SQLite and runs Windows PTY', asy
   try {
     const page = await reopened.firstWindow()
     await page.getByRole('button', { name: /环境诊断/ }).click()
-    await expect(page.getByTestId('database-status')).toHaveText('SQLite · 结构版本 2')
+    await expect(page.getByTestId('database-status')).toHaveText('SQLite · 结构版本 4')
     const value = await reopened.evaluate(({ app }, expectedProfile) => {
       const { createRequire } = process.getBuiltinModule('node:module')!
       const path = process.getBuiltinModule('node:path')!

@@ -47,3 +47,26 @@ it('rolls back a failed migration instead of advancing the schema version', () =
     expect(reopened.prepare("SELECT name FROM sqlite_master WHERE name = 'projects'").get()).toBeUndefined()
   } finally { reopened.close() }
 })
+
+import { SessionStore } from '../../src/main/session-store'
+it('reuses derived session state during streaming and refreshes it on writes', () => {
+  const db = openDatabase(':memory:')
+  try {
+    const store = new SessionStore(db, 'codex')
+    const session = store.create('workspace', 'thread')
+    const list = store.list()
+    expect(store.list()).toBe(list)
+    expect(store.latestExecution(session.id)).toBeNull()
+    const execution = store.begin(session.id)
+    store.setStatus(session.id, execution, 'running', 'one', false)
+    expect(store.list()).not.toBe(list)
+    const current = store.latestExecution(session.id)
+    expect(current?.id).toBe(execution)
+    expect(store.latestExecution(session.id)).toBe(current)
+    expect(store.tokenUsage(session.id)).toBe(store.tokenUsage(session.id))
+    store.setTokenUsage(session.id, 1, 2)
+    expect(store.tokenUsage(session.id).total).toBe(3)
+    store.delete(session.id)
+    expect(store.list()).toHaveLength(0)
+  } finally { db.close() }
+})

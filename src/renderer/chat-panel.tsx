@@ -1,7 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useMemo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { MAX_PROMPT, type Approval, type ChatExecution, type ChatSnapshot, type SessionStatus, type TimelineItem } from '../shared/chat'
+import { itemKey, mergeUpdate } from '../shared/chat-update'
 import type { AgentKind } from '../shared/diagnostics'
-import { ChatMessage, CopyButton } from './chat-message'
+import { ChatMessage, CopyButton, UserMessage } from './chat-message'
+import { DiffButton, DiffContext } from './diff-view'
+import { MessageList } from './message-list'
+import { FileContext } from './file-links'
+import { useMentions } from './mentions'
+import { useAttachments } from './attachments'
+import { composePrompt } from '../shared/attachments'
+import { useConversationSearch } from './conversation-search'
+import { regenerationPrompts } from './conversation'
 import { DiagnosticsDialog } from './diagnostics-dialog'
 import { ForgeMark, Icon } from './icons'
 import { openSandboxSettings } from './sandbox-settings'
@@ -28,7 +37,6 @@ interface PendingMessage {
   text: string
 }
 
-const itemKey = (item: TimelineItem) => JSON.stringify([item.turnId, item.kind === 'diff' ? null : item.id])
 const formatTokens = (value: number) => value >= 10_000 ? (value / 10_000).toFixed(2).replace(/\.?0+$/, '') + '\u4e07' : new Intl.NumberFormat().format(value)
 
 function TurnProgress({ startedAt, endedAt, label }: Pick<ChatExecution, 'startedAt' | 'endedAt'> & { label: string }) {
@@ -45,6 +53,26 @@ function TurnProgress({ startedAt, endedAt, label }: Pick<ChatExecution, 'starte
     <span aria-hidden="true" className="status-dot" />
     <span role="status">{label}</span><span className="turn-duration">{active ? `已用时 ${duration}` : `用时 ${duration}`}</span>
   </div>
+}
+
+function TurnFooter({ turn, api, session, undo, blocked }: { undo: (id: string, path: string | null) => void; blocked: boolean; turn?: import('../shared/chat').TurnStats; api: import('../shared/chat').ChatApi; session: string }) {
+  if (!turn || turn.endedAt === null || turn.status === 'unknown') return null
+  const seconds = Math.max(0, turn.endedAt - turn.startedAt) / 1000
+  const summary = turn.changes
+  return <><div className="turn-stats">本轮 {seconds.toFixed(1)} 秒 · {turn.tokens === null ? 'Token 未提供' : turn.tokens.toLocaleString() + ' Token'}</div>
+    {summary && (!!summary.files.length || summary.limited) && <details className="turn-files">
+      <summary>本轮文件变更 · {summary.files.length} 个文件</summary>
+      <p>仅记录本轮工作区内的文本差异。未确认来源的变更只供查看。</p>
+      {summary.limited && <p>快照不完整，部分变更无法列出。</p>}
+      {!summary.limited && summary.files.some(file => file.confirmed && !file.restored) &&
+        <button className="message-action" disabled={blocked} onClick={() => undo(turn.id, null)}>回退本轮已确认的修改</button>}
+      {summary.files.map(file => <div key={file.path}>
+        <span>{file.status} · {file.path} {file.confirmed ? '' : '（来源未确认）'}</span>
+        <DiffButton path={file.path} turnId={turn.id} load={() => api.diff(session, turn.id, file.path)} />
+        {file.restored ? <span>已撤销</span> : file.confirmed && <button className="message-action" disabled={blocked}
+          onClick={() => undo(turn.id, file.path)}>撤销</button>}
+      </div>)}
+    </details>}</>
 }
 
 export function ChatPanel() {
@@ -72,6 +100,7 @@ function Conversation({ kind, initialDraft, switchAgent }: {
   const submitting = useRef(false)
   const [decisionBusy, setDecisionBusy] = useState<string | null>(null)
   const [interruptBusy, setInterruptBusy] = useState(false)
+  const [editDraft, setEditDraft] = useState<string | null>(null)
   const [prompt, setPrompt] = useState(initialDraft)
   const [model, setModel] = useState(() => localStorage.getItem(`${kind}-model`) ?? '')
   const [effort, setEffort] = useState(() => localStorage.getItem(`${kind}-effort`) ?? '')
@@ -122,10 +151,14 @@ function Conversation({ kind, initialDraft, switchAgent }: {
     resizeSidebar(sidebarWidth + (event.key === 'ArrowRight' ? 12 : -12))
   }
   const selected = view?.sessions.find(({ id }) => id === view.selectedId)
+  const mentions = useMentions(api.workspace, selected?.id, prompt, setPrompt, composer)
+  const attachments = useAttachments(selected?.id, setError)
+  const canSend = !!prompt.trim() || !!attachments.files.length
   const bench = useWorkbench(api.workspace, selected?.cwd)
+  const fileLinks = useMemo(() => selected ? { cwd: selected.cwd, open: bench.open, api: api.workspace } : null, [selected?.cwd, bench.open, api])
   const workspaceName = selected?.cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || selected?.cwd
   const connected = !!selected && !!view?.connected
-  const blocked = !view || view.busy || documentBusy || turnBusy || pollError
+  const blocked = attachments.reading || !view || view.busy || documentBusy || turnBusy || pollError
   const interruptible = !!view?.canInterrupt
   const approvals = view?.approvals ?? []
   const commandKeys = new Set((view?.items ?? []).filter(item => item.kind === 'command').map(itemKey))
@@ -141,6 +174,16 @@ function Conversation({ kind, initialDraft, switchAgent }: {
   }
   const sandboxUpdate = kind === 'codex' && view?.sandbox === 'updateRequired'
   const items = view?.items ?? []
+  const search = useConversationSearch(items, bench.chat, selected?.id)
+  useLayoutEffect(() => {
+    if (search.match === undefined) return
+    follow.current = false
+    const row = timeline.current?.querySelector<HTMLElement>('.search-match')
+    row?.querySelector('details')?.setAttribute('open', '')
+    row?.scrollIntoView({ block: 'center' })
+  }, [search.match, search.query])
+  const retries = regenerationPrompts(items)
+  const turnStats = new Map(view?.turns.map(turn => [turn.turnId, turn]))
   const currentPending = pending?.sessionId === selected?.id ? pending : null
   const needsEcho = !!currentPending && !items.some(item => item.kind === 'user' && !currentPending.previousUserIds.has(itemKey(item)))
   const execution = view?.execution
@@ -179,19 +222,32 @@ function Conversation({ kind, initialDraft, switchAgent }: {
 
   useEffect(() => {
     let stopped = false
-    let revision: number | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
-    const poll = async () => {
-      try {
-        const next = await api.snapshot(revision)
-        if (stopped) return
-        if (next) { revision = next.revision; setView(current => current && current.revision >= next.revision ? current : next) }
-        setPollError(false)
-      } catch { if (!stopped) setPollError(true) }
-      if (!stopped) timer = setTimeout(() => void poll(), 180)
+    let base: ChatSnapshot | null = null
+    const receive = (next: ChatSnapshot) => {
+      if (base && next.revision < base.revision) return
+      base = next
+      if (stopped) return
+      setView(current => current && current.revision >= next.revision ? current : next)
+      setPollError(false)
     }
-    void poll()
-    return () => { stopped = true; clearTimeout(timer) }
+    const sync = async () => {
+      try {
+        const snapshot = await api.snapshot()
+        if (snapshot) receive(snapshot)
+      } catch {
+        if (stopped) return
+        setPollError(true)
+        timer = setTimeout(sync, 2000)
+      }
+    }
+    const unsubscribe = api.onUpdate(update => {
+      const next = mergeUpdate(base, update)
+      if (next) receive(next)
+      else void sync()
+    })
+    void sync()
+    return () => { stopped = true; unsubscribe(); clearTimeout(timer) }
   }, [])
 
   useLayoutEffect(() => {
@@ -270,9 +326,12 @@ function Conversation({ kind, initialDraft, switchAgent }: {
         // Read the active workspace before enabling send; cancelling the picker keeps the previous ID.
         const next = await api.snapshot()
         if (!next) return
-        setView(next)
+        setView(current => current && current.revision > next.revision ? current : next)
         if (!id && next.selectedId === view?.selectedId) return
-        if (next.selectedId !== view?.selectedId) setPending(null)
+        if (next.selectedId !== view?.selectedId) {
+          setPending(null)
+          if (editDraft !== null) { setPrompt(editDraft); setEditDraft(null) }
+        }
         bench.showChat()
         jumpToLatest()
         setCompactSidebar(false)
@@ -282,21 +341,37 @@ function Conversation({ kind, initialDraft, switchAgent }: {
     } finally { setDocumentBusy(false) }
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    const text = prompt.trim()
+  function editMessage(text: string) {
+    if (attachments.files.length) { setError('请先发送或移除草稿中的附件，避免把它们一起重发。'); return }
+    if (editDraft === null) setEditDraft(prompt)
+    if (/\[附图 \d+ 张\]/.test(text)) setError('编辑时请重新添加需要的图片。')
+    setPrompt(text.replace(/\[附图 \d+ 张\]/g, '').trim())
+    composer.current?.focus()
+  }
+
+  async function submit(retry?: string) {
+    const { text, images } = composePrompt(retry ?? prompt, retry ? [] : attachments.files)
+    if (text.length > MAX_PROMPT) { setError('消息与文本附件合计不能超过 16000 字符。'); return }
+    if (retry && /\[附图 \d+ 张\]/.test(retry)) {
+      editMessage(retry)
+      return
+    }
+    if (retry && !window.confirm('将原问题作为新一轮发送，可能再次执行操作。原回复和草稿都会保留。确定继续？')) return
     if (!selected || !connected || blocked || !text || submitting.current) return
     submitting.current = true
     setPending({ sessionId: selected.id, previousExecutionId: execution?.id,
       previousUserIds: new Set(items.filter(item => item.kind === 'user').map(itemKey)), startedAt: Date.now(), text })
-    setPrompt('')
+    if (!retry) setPrompt('')
     setTurnBusy(true)
     composer.current?.focus()
     jumpToLatest()
     try {
-      if (!await perform(() => api.send(text, { model, effort, ...(approvalMode !== 'default' ? { approvalMode: approvalMode as import('../shared/chat').ApprovalMode } : {}) }), '无法确认任务已提交，请先检查执行状态。')) {
+      if (!await perform(() => api.send(text, { model, effort, ...(approvalMode !== 'default' ? { approvalMode: approvalMode as import('../shared/chat').ApprovalMode } : {}) }, images), '无法确认任务已提交，请先检查执行状态。')) {
         setPending(null)
-        setPrompt(prompt)
+        if (!retry) setPrompt(prompt)
+      } else if (!retry) {
+        attachments.clear()
+        if (editDraft !== null) { setPrompt(editDraft); setEditDraft(null) }
       }
       const next = await api.snapshot().catch(() => null)
       if (next) setView(current => current && current.revision > next.revision ? current : next)
@@ -304,9 +379,23 @@ function Conversation({ kind, initialDraft, switchAgent }: {
   }
 
   function composerKey(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (mentions.key(event)) return
     if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing || event.keyCode === 229) return
     event.preventDefault()
-    if (connected && !blocked && prompt.trim()) event.currentTarget.form?.requestSubmit()
+    if (connected && !blocked && canSend) event.currentTarget.form?.requestSubmit()
+  }
+
+  async function undo(id: string, path: string | null) {
+    if (!selected || blocked) return
+    if (bench.hasUnsaved) { setError('请先保存或关闭未保存的编辑，再撤销。'); return }
+    if (!window.confirm('确定将 ' + (path ?? '本轮所有已确认的修改') + ' 恢复到本轮开始前的内容？本轮新增的文件会被移除，未确认的变更保持不动。')) return
+    setDocumentBusy(true)
+    try {
+      await perform(async () => {
+        const paths = await api.undo(selected.id, id, path)
+        bench.closeCleanFiles(paths)
+      }, '撤销失败，请检查文件状态。')
+    } finally { setDocumentBusy(false) }
   }
 
   async function interrupt() {
@@ -348,7 +437,8 @@ function Conversation({ kind, initialDraft, switchAgent }: {
   const newSession = () => void open()
   const reconnect = () => { if (selected) void open(selected.id) }
 
-  return <div className="app-shell" data-agent={kind}>
+  return <DiffContext.Provider value={request => { bench.openDiff(request); setCompactSidebar(false) }}>
+  <div className="app-shell" data-agent={kind}>
     {sidebarVisible && <aside id="session-sidebar" ref={sidebar} className={`sidebar${compact ? ' sidebar-drawer' : ''}`} style={!compact ? { width: sidebarWidth } : undefined} aria-label="会话侧栏" onKeyDown={(event) => {
       if (compact && event.key === 'Escape' && !(event.target as HTMLElement).closest('dialog')) toggleSidebar(false)
     }}>
@@ -439,17 +529,29 @@ function Conversation({ kind, initialDraft, switchAgent }: {
 
       {bench.content}
       <div className={`conversation-body${bench.chat ? '' : ' is-hidden'}`}>
+        {search.bar}
+        {selected && !!items.length && !search.bar && <button className="export-chat" title="导出对话为 Markdown"
+          onClick={() => {
+            if (view?.limitedHistory && !window.confirm('此次仅导出已加载的最近记录，确定继续？')) return
+            void perform(async () => { await api.exportMarkdown(selected.id) }, '导出失败，请检查文件权限。')
+          }}>导出 Markdown</button>}
         <div ref={timeline} className={`conversation-scroll${hasTimeline ? '' : ' is-empty'}`} data-testid={kind + '-timeline'} onScroll={(event) => {
           const el = event.currentTarget
           follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64
           setAwayFromLatest(!follow.current)
         }}>
-          {hasTimeline ? <div className="message-stream">
+          {hasTimeline ? <FileContext.Provider value={fileLinks}><div className="message-stream">
             {view?.limitedHistory && <p className="history-limit">仅展示最近的会话记录</p>}
-            {items.map(item => <ChatMessage name={name} key={itemKey(item)} item={item} approval={commandApprovals.get(itemKey(item))?.map(approvalCard)} />)}
-            {needsEcho && <article aria-label="你的消息" className="user-message"><div className="message-text">{currentPending.text}</div></article>}
+            <MessageList key={selected?.id} items={items} timeline={timeline} match={search.match}>{(item, index) => <>
+              <ChatMessage name={name} item={item}
+              edit={item.kind === 'user' && !blocked && connected && !item.text.endsWith('[显示内容已截断]') ? () => editMessage(item.text) : undefined}
+              regenerate={!blocked && connected && retries.has(item) ? () => void submit(retries.get(item)) : undefined}
+              approval={commandApprovals.get(itemKey(item))?.map(approvalCard)} />
+              {items[index + 1]?.turnId !== item.turnId && <TurnFooter undo={undo} blocked={blocked} api={api} session={selected!.id} turn={turnStats.get(item.turnId)} />}
+            </>}</MessageList>
+            {needsEcho && <UserMessage text={currentPending.text} timestamp={currentPending.startedAt} />}
             {otherApprovals.map(approvalCard)}
-          </div> : <section className="welcome">
+          </div></FileContext.Provider> : <section className="welcome">
             <ForgeMark size={56} />
             <h2>想从哪里开始？</h2>
             <p>{selected ? `暂无可显示的记录。告诉 ${name} 你想完成什么。` : `和 ${name} 一起读代码、解决问题或推进手头的项目。`}</p>
@@ -472,9 +574,23 @@ function Conversation({ kind, initialDraft, switchAgent }: {
           </div>}
           {!!view?.notices.length && <ul className="chat-notice">{view.notices.map((notice, index) => <li key={index}>{notice}</li>)}</ul>}
           {showProgress && <TurnProgress {...timing} label={turnLabel} />}
-          <form className="composer" onSubmit={(event) => void submit(event)}>
-            <textarea ref={composer} aria-label="任务内容" placeholder={`给 ${name} 发消息`} rows={1} value={prompt} maxLength={MAX_PROMPT} readOnly={turnBusy} autoFocus
-              onChange={(event) => setPrompt(event.target.value)} onKeyDown={composerKey} />
+          <form className="composer" onSubmit={event => { event.preventDefault(); void submit() }}
+            onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
+            onDrop={event => {
+              if (!event.dataTransfer.files.length) return
+              event.preventDefault()
+              if (!turnBusy) void attachments.add(Array.from(event.dataTransfer.files))
+            }}>
+            {editDraft !== null && <div className="draft-note">编辑后将作为新一轮发送，原消息保留。
+              <button type="button" disabled={turnBusy} onClick={() => { setPrompt(editDraft); setEditDraft(null); attachments.clear(); setError('') }}>取消编辑</button></div>}
+            {mentions.menu}
+            {attachments.preview}
+            <textarea onPaste={event => {
+              if (!event.clipboardData.files.length || turnBusy) return
+              event.preventDefault()
+              void attachments.add(Array.from(event.clipboardData.files))
+            }} ref={composer} aria-label="任务内容" placeholder={`给 ${name} 发消息，@ 引用文件，粘贴或拖入附件`} rows={1} value={prompt} maxLength={MAX_PROMPT} readOnly={turnBusy} autoFocus
+              onChange={event => { setPrompt(event.target.value); mentions.update(event.target.selectionStart) }} onClick={event => mentions.update(event.currentTarget.selectionStart)} onKeyDown={composerKey} />
             <div className="composer-toolbar">
               <div className="composer-options">
                 {connected ? <span className="workspace-chip" title={selected?.cwd} aria-label={'\u5de5\u4f5c\u76ee\u5f55\uff1a' + (selected?.cwd ?? '')}><Icon name="folder" size={15} /><span>{workspaceName}</span></span>
@@ -504,12 +620,12 @@ function Conversation({ kind, initialDraft, switchAgent }: {
                 <span className="token-usage" title={`\u5f53\u524d\u4f1a\u8bdd\u7d2f\u8ba1 ${new Intl.NumberFormat().format(view?.tokenUsage.total ?? 0)} Token`}>Token {formatTokens(view?.tokenUsage.total ?? 0)}</span>
               </div>
               {interruptible || interruptBusy ? <button type="button" className="send-button stop-button" aria-label="中断任务" title="中断任务" disabled={interruptBusy || !interruptible || pollError} onClick={() => void interrupt()}><Icon name="stop" size={20} /></button>
-                : <button type="submit" className="send-button" aria-label="发送任务" title={connected ? '发送任务' : '请先连接工作目录'} disabled={blocked || !connected || !prompt.trim()}><Icon name="arrowUp" size={20} /></button>}
+                : <button type="submit" className="send-button" aria-label="发送任务" title={connected ? '发送任务' : '请先连接工作目录'} disabled={blocked || !connected || !canSend}><Icon name="arrowUp" size={20} /></button>}
             </div>
           </form>
           <p className="composer-note">Enter 发送 · Shift + Enter 换行 <span>·</span> {kind === 'claude' ? '沿用本机 Claude Code 的权限设置' : '沿用本机 Codex 的沙箱与审批设置'}</p>
         </div>
       </footer>
     </main>
-  </div>
+  </div></DiffContext.Provider>
 }

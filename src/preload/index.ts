@@ -24,8 +24,11 @@ function chatApi(channels: typeof CLAUDE_CHANNELS | typeof CODEX_CHANNELS, works
       },
       list: (path) => path === undefined ? ipcRenderer.invoke(workspace.list) : ipcRenderer.invoke(workspace.list, path),
       read: (path, cwd) => ipcRenderer.invoke(workspace.read, path, cwd),
+      image: (path, cwd) => ipcRenderer.invoke(workspace.image, path, cwd),
+      openLink: url => ipcRenderer.invoke(workspace.openLink, url),
       write: (path, content, cwd) => ipcRenderer.invoke(workspace.write, path, content, cwd),
       gitStatus: () => ipcRenderer.invoke(workspace.gitStatus),
+      gitDiff: (path, cwd) => ipcRenderer.invoke(workspace.gitDiff, path, cwd),
       gitStage: (paths) => ipcRenderer.invoke(workspace.gitStage, paths),
       gitCommit: (message) => ipcRenderer.invoke(workspace.gitCommit, message),
       gitPush: (cwd, branch) => ipcRenderer.invoke(workspace.gitPush, cwd, branch),
@@ -35,8 +38,16 @@ function chatApi(channels: typeof CLAUDE_CHANNELS | typeof CODEX_CHANNELS, works
     },
     snapshot: (after) => after === undefined ? ipcRenderer.invoke(channels.snapshot) : ipcRenderer.invoke(channels.snapshot, after),
     create: () => ipcRenderer.invoke(channels.create),
+    onUpdate: listener => {
+      const receive = (_: unknown, state: import('../shared/chat-update').ChatUpdate) => listener(state)
+      ipcRenderer.on(channels.update, receive)
+      return () => { ipcRenderer.removeListener(channels.update, receive) }
+    },
+    exportMarkdown: id => ipcRenderer.invoke(channels.export, id),
+    diff: (id, executionId, path) => ipcRenderer.invoke(channels.diff, id, executionId, path),
+    undo: (id, executionId, path) => ipcRenderer.invoke(channels.undo, id, executionId, path),
     resume: (id) => ipcRenderer.invoke(channels.resume, id),
-    send: (text, selection) => ipcRenderer.invoke(channels.send, text, selection),
+    send: (text, selection, images = []) => ipcRenderer.invoke(channels.send, text, selection, images),
     decide: (token, decision) => ipcRenderer.invoke(channels.decide, token, decision),
     interrupt: () => ipcRenderer.invoke(channels.interrupt),
     renameSession: (id, title) => ipcRenderer.invoke(channels.renameSession, id, title),

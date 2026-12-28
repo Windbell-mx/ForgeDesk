@@ -26,6 +26,12 @@ const migrations = [
   `ALTER TABLE sessions ADD COLUMN input_tokens INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE sessions ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE sessions ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0;`,
+  `CREATE TABLE reply_times (
+    execution_id TEXT NOT NULL REFERENCES executions(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL, received_at INTEGER NOT NULL,
+    PRIMARY KEY (execution_id, item_id)
+  );`,
+  `ALTER TABLE executions ADD COLUMN tokens INTEGER;`,
 ] as const
 
 export const SCHEMA_VERSION = migrations.length

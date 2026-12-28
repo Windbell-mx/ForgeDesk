@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { GitConfig, GitStatus, WorkspaceApi, WorkspaceEntry } from '../shared/workspace'
+import { DiffButton } from './diff-view'
 
 type Tab = 'files' | 'git'
 const languageFor = (path: string) => {
@@ -217,6 +218,7 @@ export function WorkspacePanel({ api, cwd, onClose, onFileChange, sidebarMode = 
             }} />
             <button type="button" title={change.path} onClick={() => { setTab('files'); void openFile(change.path) }}><span>{change.status}</span>{change.path.split('/').pop()}</button>
             <small>{change.staged ? change.unstaged ? '部分暂存' : '已暂存' : change.status}</small>
+            {cwd && <DiffButton path={change.path} load={() => api.gitDiff(change.path, cwd)} />}
           </li>)}</ul>
         </> : <p className="workspace-empty">工作区干净，没有待提交的更改。</p>}
         <div className="commit-box"><label htmlFor="commit-message">提交信息（已暂存 {git.stagedCount} 项）</label><textarea id="commit-message" rows={3} maxLength={200} disabled={busy} placeholder="描述这次更改" value={message} onChange={event => setMessage(event.target.value)} />

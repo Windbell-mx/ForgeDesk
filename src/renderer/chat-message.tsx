@@ -1,4 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import Markdown, { defaultUrlTransform } from 'react-markdown'
+import { FileLink, linkText, MarkdownImage } from './file-links'
+import { DiffView } from './diff-view'
+import remarkGfm from 'remark-gfm'
+import rehypeHighlight from 'rehype-highlight'
+import { memo, useEffect, useState, type ReactNode } from 'react'
 import type { TimelineItem } from '../shared/chat'
 import { ForgeMark, Icon } from './icons'
 
@@ -21,39 +26,59 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   </button>
 }
 
-// Keep model output inert. Fenced code is presented as text, not injected as HTML.
-function ReplyText({ text }: { text: string }) {
-  const blocks: { text: string; language?: string }[] = []
-  let lines: string[] = []
-  let fence: { marker: string; language: string } | undefined
-  const flush = () => {
-    if (lines.length) blocks.push({ text: lines.join('\n'), language: fence?.language })
-    lines = []
-  }
-  for (const line of text.split(/\r?\n/)) {
-    const delimiter = line.match(/^ {0,3}(`{3,})([\w.+#-]*)\s*$/)
-    if (delimiter && !fence) {
-      flush()
-      fence = { marker: delimiter[1]!, language: delimiter[2] || '代码' }
-    } else if (delimiter && fence && !delimiter[2] && delimiter[1]!.length >= fence.marker.length) {
-      flush()
-      fence = undefined
-    } else lines.push(line)
-  }
-  flush()
-  return <>{blocks.map((block, index) => block.language ? <div className="code-block" key={index}>
-    <div className="code-caption"><span>{block.language}</span><CopyButton text={block.text} label="复制代码" /></div>
-    <pre><code>{block.text}</code></pre>
-  </div> : <div className="message-text" key={index}>{block.text}</div>)}</>
+function codeText(node: { value?: unknown; children?: unknown[] }): string {
+  return typeof node.value === 'string' ? node.value : (node.children ?? []).map(child => codeText(child as typeof node)).join('')
 }
 
-export function ChatMessage({ item, name, approval }: { item: TimelineItem; name: string; approval?: ReactNode }) {
-  if (item.kind === 'user') return <article aria-label="你的消息" className="user-message"><div className="message-text">{item.text}</div></article>
+export const ReplyText = memo(function ReplyText({ text }: { text: string }) {
+  return <div className="markdown"><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]} skipHtml
+    urlTransform={value => /^[a-z]:[\\/]/i.test(value) ? value : defaultUrlTransform(value)} components={{
+    p: ({ children }) => <p>{linkText(children)}</p>,
+    li: ({ children, className, id }) => <li id={id} className={className}>{linkText(children)}</li>,
+    code: ({ className, children }) => <code className={className}>{className || String(children).includes('\n') ? children : linkText(children)}</code>,
+    pre({ node, children }) {
+      const code = node?.children[0]
+      const language = code?.type === 'element' ? String(code.properties.className).match(/language-([\w.+#-]+)/)?.[1] : undefined
+      const content = node ? codeText(node).replace(/\n$/, '') : ''
+      return <div className="code-block"><div className="code-caption"><span>{language || '代码'}</span>
+        <CopyButton text={content} label="复制代码" /></div><pre>{children}</pre></div>
+    },
+    table: ({ children }) => <div className="table-scroll"><table>{children}</table></div>,
+    a: ({ href, children, id }) => <span id={id}><FileLink path={href ?? ''}>{children}</FileLink></span>,
+    img: ({ alt, src }) => <MarkdownImage alt={alt} src={typeof src === 'string' ? src : undefined} />,
+  }}>{text}</Markdown></div>
+})
+
+const pad = (value: number) => String(value).padStart(2, '0')
+
+function MessageTime({ timestamp, turnEndFallback }: Pick<TimelineItem, 'timestamp' | 'turnEndFallback'>) {
+  if (timestamp === undefined) return null
+  const date = new Date(timestamp)
+  if (!Number.isFinite(date.getTime())) return null
+  const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  const time = `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const title = `${turnEndFallback ? '本轮结束时间 ' : ''}${time}:${pad(date.getSeconds())}`
+  return <time className="message-time" dateTime={date.toISOString()} title={title}>{time}</time>
+}
+
+export function UserMessage({ text, timestamp, edit }: Pick<TimelineItem, 'text' | 'timestamp'> & { edit?: () => void }) {
+  return <article aria-label="你的消息" className="user-message">
+    <div className="message-text">{text}</div>
+    <div className="user-meta">{edit && <button className="message-action" onClick={edit}>编辑并重发</button>}
+      <MessageTime timestamp={timestamp} /></div>
+  </article>
+}
+
+export const ChatMessage = memo(function ChatMessage({ item, name, approval, edit, regenerate }: { item: TimelineItem; name: string; approval?: ReactNode; edit?: () => void; regenerate?: () => void }) {
+  if (item.kind === 'user') return <UserMessage text={item.text} timestamp={item.timestamp} edit={edit} />
   if (item.kind === 'agent') return <article aria-label={name + ' 回复'} className="agent-message">
-    <div className="agent-message-heading"><ForgeMark size={24} /><h2>{name}</h2></div>
+    <div className="agent-message-heading"><ForgeMark size={24} /><h2>{name}</h2>
+      <MessageTime timestamp={item.timestamp} turnEndFallback={item.turnEndFallback} />
+    </div>
     <div className="agent-content">
       {item.text ? <ReplyText text={item.text} /> : item.status === 'inProgress' && <span className="muted">正在回复…</span>}
     </div>
+    {regenerate && <button className="message-action" onClick={regenerate}>↻ 重新生成</button>}
   </article>
   if (item.kind === 'reasoningSummary') return <details className="tool-event reasoning-summary">
     <summary><Icon name="checks" size={16} /><span>推理摘要</span><Icon name="chevron" size={14} /></summary>
@@ -79,6 +104,6 @@ export function ChatMessage({ item, name, approval }: { item: TimelineItem; name
   return <details className="tool-event">
     <summary><Icon name={icon} size={16} /><span title={item.title}>{item.title}</span>{status && <small>{status}</small>}<Icon name="chevron" size={14} /></summary>
     {item.text && <div className="code-caption">内容<CopyButton text={item.text} label="复制内容" /></div>}
-    <pre>{item.text || '没有额外输出。'}</pre>
+    {item.kind === 'diff' || item.kind === 'files' ? <DiffView text={item.text} /> : <pre>{item.text || '没有额外输出。'}</pre>}
   </details>
-}
+})

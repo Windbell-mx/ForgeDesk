@@ -6,6 +6,10 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, session, s
 import log from 'electron-log/main'
 import { CLEAR_LOGS_CHANNEL, COPY_TEXT_CHANNEL, DIAGNOSTICS_CHANNEL, LOGS_CHANNEL, type AgentKind, type Diagnostics } from '../shared/diagnostics'
 import { CLAUDE_CHANNELS, CODEX_CHANNELS, CODEX_SANDBOX_CHANNELS, MAX_PROMPT } from '../shared/chat'
+import { validImages } from '../shared/attachments'
+import { writeFile } from 'node:fs/promises'
+import { exportMarkdown } from './conversation-export'
+import { publisher } from './chat-publisher'
 import { isThemeMode, THEME_CHANNELS } from '../shared/appearance'
 import { ClaudeWorkspace } from './claude'
 import { CodexWorkspace } from './codex'
@@ -16,6 +20,7 @@ import { checkAgent, installAgent, registry } from './agent-updates'
 import { openDatabase, SCHEMA_VERSION } from './database'
 import { checkGitConnection, commitGitChanges, getGitConfig, getGitStatus, listWorkspaceFiles, openWorkspaceTerminal, pushGitBranch, readWorkspaceFile, saveGitConfig, stageGitFiles, systemProxyUrl, writeWorkspaceFile } from './workspace-tools'
 import { workspaceChannels } from '../shared/workspace'
+import { gitFileDiff, readWorkspaceImage } from './workspace-tools'
 import { WorkspaceShells } from './workspace-shells'
 import { agentNames, RELEASES_URL, UPDATE_CHANNELS, type AgentUpdate } from '../shared/updates'
 
@@ -253,6 +258,31 @@ function registerChatHandlers(name: 'Codex' | 'Claude', channels: typeof CODEX_C
     return workspace(event, args.length === 0 || (args.length === 1 && Number.isSafeInteger(after) && (after as number) >= 0), true)
       .snapshot(after as number | undefined)
   })
+  ipcMain.handle(channels.export, async (event, ...args: unknown[]) => {
+    const snapshot = workspace(event, args.length === 1 && uuid(args[0]), true).snapshot()
+    if (!window || !snapshot || snapshot.selectedId !== args[0]) throw new Error('会话已切换。')
+    const title = snapshot.sessions.find(session => session.id === snapshot.selectedId)?.title ?? name
+    const content = exportMarkdown(snapshot, title, name)
+    const result = await dialog.showSaveDialog(window, {
+      title: snapshot.limitedHistory ? '导出已加载的最近记录' : '导出对话',
+      defaultPath: 'ForgeDesk-' + title.replace(/[<>:"/\\|?*]/g, '_').slice(0, 60) + '.md',
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    })
+    if (result.canceled || !result.filePath) return false
+    await writeFile(result.filePath, content, 'utf8')
+    return true
+  })
+  ipcMain.handle(channels.diff, (event, ...args: unknown[]) => {
+    const active = workspace(event, args.length === 3 && uuid(args[0]) && uuid(args[1]) && typeof args[2] === 'string', true)
+    if (active.snapshot()?.selectedId !== args[0]) throw new Error('会话已切换。')
+    if (!active.changes) throw new Error('本轮快照已不可用。')
+    return active.changes.diff(args[0] as string, args[1] as string, args[2] as string)
+  })
+  ipcMain.handle(channels.undo, (event, ...args: unknown[]) => {
+    const active = workspace(event, args.length === 3 && uuid(args[0]) && uuid(args[1]) && (typeof args[2] === 'string' || args[2] === null))
+    if (!active.changes || active.busy || active.snapshot()?.selectedId !== args[0]) throw new Error('会话已切换或仍在运行。')
+    return active.changes.undo(args[0] as string, args[1] as string, args[2] as string | null)
+  })
   ipcMain.handle(channels.create, (event, ...args: unknown[]) => {
     const current = window
     const active = workspace(event, args.length === 0)
@@ -269,15 +299,16 @@ function registerChatHandlers(name: 'Codex' | 'Claude', channels: typeof CODEX_C
     return workspace(event, args.length === 1 && uuid(id)).resume(id as string)
   })
   ipcMain.handle(channels.send, (event, ...args: unknown[]) => {
-    const [text, rawSelection] = args
+    const [text, rawSelection, images = []] = args
+    if (!validImages(images)) throw new Error('图片格式不支持或总大小超过 4 MB。')
     const selection = rawSelection === undefined ? undefined : rawSelection
     const validSelection = selection === undefined || (selection !== null && typeof selection === 'object' &&
       typeof (selection as { model?: unknown }).model === 'string' && (selection as { model: string }).model.length <= 100 &&
       typeof (selection as { effort?: unknown }).effort === 'string' && (selection as { effort: string }).effort.length <= 32 &&
       ((selection as { approvalMode?: unknown }).approvalMode === undefined ||
         ['on-request', 'never', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions'].includes((selection as { approvalMode: string }).approvalMode)))
-    return workspace(event, (args.length === 1 || args.length === 2) && validSelection && typeof text === 'string' && text.length <= MAX_PROMPT && text.trim().length > 0)
-      .send(text as string, selection as import('../shared/chat').ModelSelection | undefined)
+    return workspace(event, args.length <= 3 && validSelection && typeof text === 'string' && text.length <= MAX_PROMPT && text.trim().length > 0)
+      .send(text as string, selection as import('../shared/chat').ModelSelection | undefined, images)
   })
   ipcMain.handle(channels.decide, (event, ...args: unknown[]) => {
     const [token, decision] = args
@@ -340,6 +371,21 @@ function registerWorkspaceHandlers(kind: 'codex' | 'claude') {
     const [path] = args
     return listWorkspaceFiles(getRoot(event, args.length === 0 || (args.length === 1 && typeof path === 'string' && path.length <= 4096)), path as string | undefined)
   })
+  ipcMain.handle(channels.image, (event, ...args: unknown[]) => {
+    const root = getRoot(event, args.length === 2 && typeof args[0] === 'string' && args[0].length <= 4096)
+    if (args[1] !== root) throw new Error('工作区已切换。')
+    return readWorkspaceImage(root, args[0] as string)
+  })
+  ipcMain.handle(channels.openLink, async (event, ...args: unknown[]) => {
+    const [value] = args
+    getRoot(event, args.length === 1 && typeof value === 'string' && value.length <= 2048)
+    const url = new URL(value as string)
+    if (!window || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) return
+    const result = await dialog.showMessageBox(window, {
+      message: '在默认浏览器打开此链接？', detail: url.href, buttons: ['取消', '打开'], defaultId: 0, cancelId: 0,
+    })
+    if (result.response === 1) await shell.openExternal(url.href)
+  })
   ipcMain.handle(channels.read, (event, ...args: unknown[]) => {
     const [path] = args
     const root = getRoot(event, args.length === 2 && typeof path === 'string' && path.length > 0 && path.length <= 4096)
@@ -353,6 +399,11 @@ function registerWorkspaceHandlers(kind: 'codex' | 'claude') {
     return writeWorkspaceFile(root, path as string, content as string)
   })
   ipcMain.handle(channels.gitStatus, (event, ...args: unknown[]) => getGitStatus(getRoot(event, args.length === 0)))
+  ipcMain.handle(channels.gitDiff, (event, ...args: unknown[]) => {
+    const root = getRoot(event, args.length === 2 && typeof args[0] === 'string')
+    if (root !== args[1]) throw new Error('工作目录已切换。')
+    return gitFileDiff(root, args[0] as string)
+  })
   ipcMain.handle(channels.gitStage, (event, ...args: unknown[]) => {
     const [paths] = args
     return stageGitFiles(getRoot(event, args.length === 1 && Array.isArray(paths) && paths.every(path => typeof path === 'string' && path.length <= 4096), true), paths as string[])
@@ -403,6 +454,12 @@ else void app.whenReady().then(() => {
     database = openDatabase(join(app.getPath('userData'), 'forgedesk.sqlite3'))
     codex = new CodexWorkspace(new SessionStore(database, 'codex'), app.getVersion())
     claude = new ClaudeWorkspace(new SessionStore(database, 'claude'), confirmClaudeDirectory)
+    codex.trackChanges()
+    claude.trackChanges()
+    for (const [agent, channel] of [[codex, CODEX_CHANNELS.update], [claude, CLAUDE_CHANNELS.update]] as const) {
+      agent.onChange = publisher(() => window && !window.isDestroyed() && window.webContents.mainFrame.url === rendererUrl
+        ? agent.snapshot() : null, state => window?.webContents.send(channel, state))
+    }
     log.info('SQLite ready; schema', SCHEMA_VERSION)
   } catch {
     log.error('SQLite initialization failed')

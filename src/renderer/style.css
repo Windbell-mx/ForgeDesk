@@ -165,8 +165,11 @@ pre { padding: 14px 16px; overflow: auto; background: var(--code); color: var(--
 .message-stream > * + * { margin-top: 24px; }
 .history-limit { text-align: center; color: var(--muted); font-size: 12px; }
 .message-text { white-space: pre-wrap; }
-.user-message { width: fit-content; max-width: 82%; margin-left: auto; padding: 10px 17px; background: var(--bubble); border-radius: 20px; }
-.agent-message-heading { gap: 8px; margin-bottom: 8px; font-weight: 600; font-size: 14px; }
+.user-message { max-width: 82%; margin-left: auto; }
+.user-message .message-text { width: fit-content; margin-left: auto; padding: 10px 17px; background: var(--bubble); border-radius: 20px; }
+.message-time { color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; line-height: 1.5; white-space: nowrap; }
+.user-message .message-time { display: block; margin-top: 4px; text-align: right; }
+.agent-message-heading { gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-weight: 600; font-size: 14px; }
 .agent-content > * + * { margin-top: 12px; }
 .code-block, .tool-event[open] { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
 .code-caption, .tool-event summary { font-size: 13px; color: var(--muted); }

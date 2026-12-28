@@ -1,5 +1,6 @@
 import type { TimelineItem } from '../shared/chat'
 import { array, dict, string, type Dict } from './codex-rpc'
+import { messageTime } from './message-time'
 
 const MAX_TEXT = 16_000
 const clipped = '\n[显示内容已截断]'
@@ -37,11 +38,13 @@ export class ClaudeMessages {
     return item
   }
 
-  user(text: string) {
+  user(text: string, timestamp?: number, executionId?: string) {
     this.completePartials()
     this.lastReply = undefined
     this.turn++
-    this.add('user', '你', text)
+    const item = this.add('user', '你', text)
+    item.timestamp = timestamp
+    item.executionId = executionId
   }
 
   private completePartials() {
@@ -49,23 +52,28 @@ export class ClaudeMessages {
     this.partial.clear()
   }
 
-  private delta(index: number, text: string) {
+  private delta(index: number, text: string, timestamp?: number) {
     if (!text) return
     const item = this.partial.get(index)
     if (item) {
       if (!item.text.endsWith(clipped)) item.text = clip(item.text + clean(text))
     } else {
       this.lastReply = this.add('agent', 'Claude', text, 'inProgress')
+      this.lastReply.timestamp = timestamp
       this.partial.set(index, this.lastReply)
     }
   }
 
-  private text(text: string) {
+  private text(text: string, timestamp: number | undefined) {
     if (!text) return
     const cleaned = clip(clean(text))
     // CLI can emit the final blocks separately, without their original indices.
     const match = [...this.partial].find(([, item]) => cleaned.startsWith(item.text))
-    if (!match) { this.lastReply = this.add('agent', 'Claude', text); return }
+    if (!match) {
+      this.lastReply = this.add('agent', 'Claude', text)
+      this.lastReply.timestamp = timestamp
+      return
+    }
     const [index, item] = match
     item.text = cleaned
     item.status = 'completed'
@@ -85,7 +93,6 @@ export class ClaudeMessages {
   }
 
   private block(block: Dict, history: boolean, result = {}) {
-    if (block.type === 'text') this.text(string(block.text))
     if (block.type === 'tool_use' || block.type === 'server_tool_use') {
       const id = string(block.id)
       if (!id || id.length > 256) return
@@ -117,15 +124,20 @@ export class ClaudeMessages {
 
   accept(frame: Dict, history = false) {
     const message = dict(frame.message)
+    const timestamp = messageTime(frame.timestamp) ?? (history ? undefined : Date.now())
     if (frame.type === 'assistant' && !frame.error) {
-      for (const value of array(message.content)) this.block(dict(value), history)
+      for (const value of array(message.content)) {
+        const block = dict(value)
+        if (block.type === 'text') this.text(string(block.text), timestamp)
+        else this.block(block, history)
+      }
     } else if (frame.type === 'user') {
-      if (history && !frame.isMeta && typeof message.content === 'string') this.user(message.content)
+      if (history && !frame.isMeta && typeof message.content === 'string') this.user(message.content, timestamp)
       const content = array(message.content)
       const oneResult = content.filter(value => dict(value).type === 'tool_result').length === 1
       for (const value of content) {
         const part = dict(value)
-        if (history && !frame.isMeta && part.type === 'text') this.user(string(part.text))
+        if (history && !frame.isMeta && part.type === 'text') this.user(string(part.text), timestamp)
         if (part.type === 'tool_result') this.block(part, history, oneResult ? dict(frame.toolUseResult) : {})
       }
     } else if (frame.type === 'stream_event') {
@@ -135,14 +147,14 @@ export class ClaudeMessages {
       if (event.type === 'message_start') this.completePartials()
       if (event.type === 'content_block_start') {
         const block = dict(event.content_block)
-        if (block.type === 'text') this.delta(index, string(block.text))
+        if (block.type === 'text') this.delta(index, string(block.text), timestamp)
         else if (block.type === 'tool_use' || block.type === 'server_tool_use') this.block(block, history)
       }
-      if (event.type === 'content_block_delta' && delta.type === 'text_delta') this.delta(index, string(delta.text))
+      if (event.type === 'content_block_delta' && delta.type === 'text_delta') this.delta(index, string(delta.text), timestamp)
     } else if (frame.type === 'result' && !frame.is_error && frame.subtype === 'success') {
       const final = string(frame.result)
       // CLI normally repeats the last completed assistant message here.
-      if (final && !this.lastReply) this.text(final)
+      if (final && !this.lastReply) this.text(final, timestamp)
     }
   }
 

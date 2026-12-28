@@ -7,6 +7,9 @@ import { homedir } from 'node:os'
 import { isAbsolute, normalize } from 'node:path'
 import type { Approval, ChatModel, ChatSnapshot, Decision, ModelSelection, SandboxStatus, SessionStatus, TimelineItem } from '../shared/chat'
 import { findCodexServerLauncher } from './cli'
+import { messageTime } from './message-time'
+import { codexInput } from '../shared/attachments'
+import { TurnChanges } from './turn-changes'
 import { array, CodexRpc, dict, RpcDisconnected, RpcRejected, string, type Dict, type RpcId } from './codex-rpc'
 import type { SessionStore, IndexedSession } from './session-store'
 
@@ -36,6 +39,8 @@ async function launchLocal(): Promise<ChildProcessWithoutNullStreams> {
 }
 
 interface ActiveTurn {
+  previousTokens: number
+  fileItems: Set<string>
   executionId: string
   sessionId: string
   threadId: string
@@ -58,6 +63,7 @@ export class CodexWorkspace {
   private limitedHistory = false
   private sandbox?: SandboxStatus
   private models: ChatModel[] = []
+  private modelSource?: { agent: string; expires: number }
   private boundThread?: string
   private setupCompleted?: (result: { success: boolean; error?: string }) => void
   private readonly closedTurns = new Set<string>()
@@ -68,7 +74,9 @@ export class CodexWorkspace {
   constructor(private readonly store: SessionStore, private readonly version: string,
     private readonly launch = launchLocal, private readonly windowsSandbox = process.platform === 'win32') {}
 
-  get busy() { return this.locked || !!this.active }
+  changes?: TurnChanges
+  trackChanges() { this.changes = new TurnChanges(() => this.changed()) }
+  get busy() { return this.locked || !!this.active || !!this.changes?.busy }
   get selectedCwd() { return this.selected?.cwd }
   private get connected() { return !!this.selected && this.boundThread === this.selected.threadId && this.peer?.isOpen === true }
 
@@ -85,6 +93,7 @@ export class CodexWorkspace {
     if (this.busy) throw new Error('请等待当前操作结束。')
     const session = this.store.get(id)
     this.store.delete(id)
+    this.changes?.forget(id)
     auditEvent({ category: 'session', agent: 'codex', action: '删除会话', sessionId: id, sessionTitle: session?.title })
     if (this.selected?.id === id) {
       const peer = this.peer
@@ -107,6 +116,8 @@ export class CodexWorkspace {
       canInterrupt: !!this.active?.turnId && !this.active.interrupting && this.peer?.isOpen === true,
       execution: this.selected ? this.store.latestExecution(this.selected.id) : null,
       notices: [...this.notices], items: [...this.items.values()],
+      turns: this.selected ? this.store.turns(this.selected.id, this.items.values())
+        .map(turn => ({ ...turn, changes: this.changes?.summary(turn.id) })) : [],
       approvals: [...this.approvals.values()].map(({ view }) => ({ ...view, canAccept: view.canAccept && !this.active?.interrupting })),
       limitedHistory: this.limitedHistory,
       sandbox: this.sandbox,
@@ -164,14 +175,14 @@ export class CodexWorkspace {
 
       // Hydrate only a bounded page for current CLI versions. Older native threads
       // use the server's legacy history read, still subject to the JSONL size limit.
-      let entries: { turnId: string; item: unknown }[]
+      let entries: { turnId: string; item: unknown; timestamp?: number; startedAt?: number; completedAt?: number }[]
       let limited = false
       if (thread.historyMode === 'paginated') {
         const page = dict(await peer.request('thread/items/list', { threadId: session.threadId, sortDirection: 'desc', limit: MAX_ITEMS }))
         if (!Array.isArray(page.data)) throw new RpcDisconnected()
         entries = page.data.slice(0, MAX_ITEMS).reverse().map((value) => {
           const entry = dict(value)
-          return { turnId: nativeId(entry.turnId), item: entry.item }
+          return { turnId: nativeId(entry.turnId), item: entry.item, timestamp: messageTime(entry.timestamp ?? entry.createdAt) }
         })
         limited = !!page.nextCursor || page.data.length > MAX_ITEMS
       } else {
@@ -179,7 +190,9 @@ export class CodexWorkspace {
         if (nativeId(history.id) !== session.threadId || !Array.isArray(history.turns)) throw new RpcDisconnected()
         entries = history.turns.flatMap((value) => {
           const turn = dict(value)
-          return array(turn.items).map((item) => ({ turnId: nativeId(turn.id), item }))
+          const startedAt = messageTime(turn.startedAt)
+          const completedAt = messageTime(turn.completedAt)
+          return array(turn.items).map((item) => ({ turnId: nativeId(turn.id), item, startedAt, completedAt }))
         })
         limited = entries.length > MAX_ITEMS
       }
@@ -187,12 +200,35 @@ export class CodexWorkspace {
       this.select(session)
       auditEvent({ category: 'session', agent: 'codex', action: '打开会话', sessionId: session.id, sessionTitle: session.title, details: { cwd } })
       this.limitedHistory = limited
-      for (const entry of entries.slice(-MAX_ITEMS)) if (entry.turnId) this.putItem(entry.turnId, dict(entry.item), true)
+      const recent = entries.slice(-MAX_ITEMS)
+      const times = this.store.turnTimes(session.id, [...new Set(recent.map(entry => entry.turnId))])
+      const lastReplies = new Map<string, { item: TimelineItem; endedAt?: number }>()
+      for (const entry of recent) {
+        if (!entry.turnId) continue
+        const raw = dict(entry.item)
+        this.putItem(entry.turnId, raw, true)
+        const item = this.items.get(keyFor(entry.turnId, nativeId(raw.id)))
+        if (!item || (item.kind !== 'user' && item.kind !== 'agent')) continue
+        const turn = times.get(entry.turnId)
+        item.timestamp = messageTime(raw.timestamp ?? raw.createdAt) ?? entry.timestamp
+        if (item.kind === 'user') item.timestamp ??= turn?.startedAt ?? entry.startedAt
+        else {
+          item.timestamp ??= turn?.replies.get(item.id)
+          lastReplies.set(entry.turnId, { item, endedAt: turn?.endedAt ?? entry.completedAt })
+        }
+      }
+      // Older executions only recorded the end of the turn, never intermediate reply times.
+      for (const { item, endedAt } of lastReplies.values()) {
+        if (item.timestamp === undefined && endedAt) {
+          item.timestamp = endedAt
+          item.turnEndFallback = true
+        }
+      }
     })
   }
 
-  async send(text: string, selection?: ModelSelection) {
-    if (this.stopped || this.locked || this.active) throw new Error('请先等待当前操作结束。')
+  async send(text: string, selection?: ModelSelection, images?: string[]) {
+    if (this.stopped || this.busy) throw new Error('请先等待当前操作结束。')
     const session = this.selected
     const peer = this.peer
     if (!session || !peer || !this.connected) throw new Error('请先打开或恢复一个已连接的会话。')
@@ -202,13 +238,17 @@ export class CodexWorkspace {
       if (this.windowsSandbox && await this.readSandbox(peer) === 'updateRequired') {
         throw new Error('Codex 沙箱需要更新，本次消息未发送。')
       }
+      if (this.changes) await this.changes.begin(session.cwd)
       this.assertConnected(peer)
       this.notices.length = 0
       const firstMessageTitle = this.store.titleFromFirstMessage(session.id, text)
       if (firstMessageTitle) session.title = firstMessageTitle
+      const startedAt = Date.now()
       active = {
-        threadId: session.threadId, sessionId: session.id, executionId: this.store.begin(session.id),
-        turnId: null, input: text, summaryParts: new Map(), interrupting: false, startedAt: Date.now(),
+        previousTokens: this.store.tokenUsage(session.id).total,
+        fileItems: new Set(),
+        threadId: session.threadId, sessionId: session.id, executionId: this.store.begin(session.id, startedAt),
+        turnId: null, input: text, summaryParts: new Map(), interrupting: false, startedAt,
       }
       this.active = active
       this.changed()
@@ -217,7 +257,7 @@ export class CodexWorkspace {
       log.info('Codex request started', { sessionId: session.id, executionId: active.executionId, model: model?.id, effort, promptLength: text.length })
       auditEvent({ category: 'request', agent: 'codex', action: '请求已发送', sessionId: session.id, sessionTitle: session.title, executionId: active.executionId, details: { model: model?.id, effort } })
       const result = dict(await peer.request('turn/start', {
-        threadId: session.threadId, input: [{ type: 'text', text, text_elements: [] }],
+        threadId: session.threadId, input: codexInput(text, images),
         ...(model && { model: model.id }), ...(effort && { effort }),
         ...(selection?.approvalMode && (selection.approvalMode === 'on-request' || selection.approvalMode === 'never') && { approvalPolicy: selection.approvalMode }),
       }))
@@ -332,6 +372,7 @@ export class CodexWorkspace {
 
   disconnectForUpdate() {
     if (this.busy) throw new Error('Codex 正在运行。')
+    this.modelSource = undefined
     this.peer?.close()
   }
 
@@ -347,7 +388,7 @@ export class CodexWorkspace {
   }
 
   private async exclusive(operation: () => Promise<void>) {
-    if (this.stopped || this.locked || this.active) throw new Error('请先等待当前操作结束。')
+    if (this.stopped || this.busy) throw new Error('请先等待当前操作结束。')
     this.locked = true
     this.changed()
     const previousPeer = this.peer
@@ -414,6 +455,10 @@ export class CodexWorkspace {
     this.assertConnected(peer)
     if (!string(result.userAgent)) throw new RpcDisconnected()
     peer.notify('initialized')
+    if (this.models.length && this.modelSource && this.modelSource.agent === result.userAgent && this.modelSource.expires > Date.now()) {
+      this.changed()
+      return peer
+    }
     try {
       const listed = dict(await peer.request('model/list', {}))
       this.models = array(listed.data).map(value => {
@@ -422,12 +467,14 @@ export class CodexWorkspace {
         return { id: string(item.model), name: string(item.displayName) || string(item.model), efforts,
           defaultEffort: string(item.defaultReasoningEffort) || efforts[0] || '' }
       }).filter(item => item.id).slice(0, 100)
+      this.modelSource = { agent: string(result.userAgent), expires: Date.now() + 300_000 }
     } catch { this.models = [] }
     this.changed()
     return peer
   }
 
-  private changed() { this.revision++ }
+  onChange?: () => void
+  private changed() { this.revision++; this.onChange?.() }
   private notice(text: string) {
     if (this.notices.at(-1) !== text) this.notices.push(text)
     if (this.notices.length > 5) this.notices.shift()
@@ -460,6 +507,7 @@ export class CodexWorkspace {
       if (this.closedTurns.size > MAX_ITEMS) this.closedTurns.delete(this.closedTurns.values().next().value!)
     }
     this.active = undefined
+    if (!this.stopped && this.selected) void this.changes?.finish(this.selected.cwd, active.sessionId, active.executionId)
     for (const { view } of this.approvals.values()) this.updateApprovedCommand(view, status === 'unknown' ? 'unknown' : 'cancelled')
     for (const [key, item] of this.items) {
       if (item.turnId === active.turnId && item.kind === 'command' && (item.status === 'starting' || item.status === 'inProgress')) {
@@ -490,6 +538,7 @@ export class CodexWorkspace {
     const active = this.active
     if (!active || params.threadId !== active.threadId) return
     if (method === 'thread/tokenUsage/updated') {
+      if (active.turnId && params.turnId && params.turnId !== active.turnId) return
       const value = dict(params.tokenUsage)
       const totals = dict(value.total ?? value)
       const input = Number(totals.inputTokens ?? totals.input_tokens)
@@ -497,6 +546,7 @@ export class CodexWorkspace {
       const total = Number(totals.totalTokens ?? totals.total_tokens)
       if (Number.isSafeInteger(input) && input >= 0 && Number.isSafeInteger(output) && output >= 0 && Number.isSafeInteger(total) && total >= 0) {
         this.store.setTokenUsage(active.sessionId, input, output, total)
+        this.store.recordTokens(active.executionId, total - active.previousTokens)
         this.changed()
       }
       return
@@ -610,6 +660,14 @@ export class CodexWorkspace {
   private setItem(item: TimelineItem, storageId = item.id) {
     // Diff is its own slot, even if a native item happens to have the id 'diff'.
     const key = item.kind === 'diff' ? JSON.stringify([item.turnId]) : keyFor(item.turnId, storageId)
+    const active = this.active
+    if (active?.turnId === item.turnId && (item.kind === 'user' || item.kind === 'agent')) {
+      const previousTime = this.items.get(key)?.timestamp
+      item.timestamp = previousTime ?? (item.kind === 'user' ? active.startedAt : Date.now())
+      if (item.kind === 'agent' && previousTime === undefined) {
+        this.store.recordReplyTime(active.executionId, item.id, item.timestamp)
+      }
+    }
     this.items.set(key, item)
     if (this.items.size > MAX_ITEMS) {
       this.items.delete(this.items.keys().next().value!)
@@ -658,6 +716,10 @@ export class CodexWorkspace {
       }
       case 'fileChange': {
         const changes = array(item.changes).map(dict)
+        if (this.active && this.selected && final && status === 'completed' && !this.active.fileItems.has(id)) {
+          this.active.fileItems.add(id)
+          for (const change of changes) this.changes?.report(this.selected.cwd, string(change.path), { diff: string(change.diff) })
+        }
         const complete = changes.length > 0 && changes.every((change) => !!string(change.path) && typeof change.diff === 'string')
         const text = complete ? changes.map((change) => `${string(change.path)}\n${string(change.diff)}`).join('\n\n') : ''
         view = { ...base, kind: 'files', title: '文件变更', text: replacePatch ? text : text || previous?.text || '' }

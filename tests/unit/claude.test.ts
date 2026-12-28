@@ -51,6 +51,7 @@ it('decodes split UTF-8 and reconciles streamed text, tool results and final mes
   expect(child.stdin.read().toString()).toBe('hello & test')
   for (const byte of sample) child.stdout.write(Buffer.from([byte]))
   expect(state().items.map(i => i.text)).toEqual(['hello & test', '你好，世界', '工具已返回结果。', '任务完成'])
+  expect(state().items.map(i => i.timestamp)).toEqual([expect.any(Number), expect.any(Number), undefined, expect.any(Number)])
   expect(JSON.stringify(state())).not.toContain('hidden')
   expect(state().approvals).toEqual([])
   expect(state().busy).toBe(true)
@@ -59,6 +60,17 @@ it('decodes split UTF-8 and reconciles streamed text, tool results and final mes
   expect(state().notices[0]).toContain('未获授权')
   expect(store.get(state().selectedId!)?.threadId).toBe(nativeId)
   expect(workspace.snapshot(state().revision)).toBeNull()
+})
+
+it('uses Claude history timestamps and never substitutes the time the conversation was opened', () => {
+  const messages = new ClaudeMessages()
+  messages.accept({ type: 'user', timestamp: '2026-12-28T08:02:03+08:00', message: { content: 'question' } }, true)
+  messages.accept({ type: 'assistant', timestamp: '2026-12-28T00:03:00Z', message: { content: [{ type: 'text', text: 'reply' }] } }, true)
+  messages.accept({ type: 'user', message: { content: [{ type: 'text', text: 'older format' }] } }, true)
+  messages.accept({ type: 'assistant', timestamp: 'invalid', message: { content: [{ type: 'text', text: 'reply' }] } }, true)
+  expect(messages.items.map(item => item.timestamp)).toEqual([
+    Date.parse('2026-12-28T00:02:03Z'), Date.parse('2026-12-28T00:03:00Z'), undefined, undefined,
+  ])
 })
 
 it.each(['combined', 'per-block'])('preserves text/tool/text order with %s assistant frames', mode => {
@@ -173,4 +185,25 @@ it('handles result-only versions, caps history and rejects oversized unterminate
   expect(messages.items).toHaveLength(100)
   expect(messages.limited).toBe(true)
   expect(() => lines.push(Buffer.alloc(8 * 1024 * 1024 + 1, 65))).toThrow('过长')
+})
+
+it('persists Claude result usage including cache reads for this turn', async () => {
+  await workspace.send('test')
+  child.stdout.write(JSON.stringify({ type: 'result', session_id: nativeId, subtype: 'success', result: 'OK',
+    usage: { input_tokens: 5, output_tokens: 4, cache_read_input_tokens: 6 } }) + '\n')
+  child.emit('close', 0)
+  expect(state().turns[0]).toMatchObject({ tokens: 15, turnId: 'claude-1', status: 'completed' })
+})
+
+it('reuses CLI capabilities when switching sessions and invalidates on upgrade', async () => {
+  const detect = vi.fn(async () => cli)
+  workspace = new ClaudeWorkspace(store, confirm, detect, launch)
+  await workspace.create(async () => cwd)
+  const first = state().selectedId!
+  await workspace.create(async () => cwd)
+  await workspace.resume(first)
+  expect(detect).toHaveBeenCalledTimes(1)
+  workspace.disconnectForUpdate()
+  await workspace.resume(first)
+  expect(detect).toHaveBeenCalledTimes(2)
 })

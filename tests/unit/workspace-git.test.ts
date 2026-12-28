@@ -81,3 +81,33 @@ it('uses the configured upstream and never force pushes divergent commits', asyn
   await expect(pushGitBranch(cwd, 'main')).rejects.toThrow('先拉取')
   expect(await git('-C', remote, 'rev-parse', 'refs/heads/topic')).toBe(published)
 }, 15_000)
+
+import { gitFileDiff } from '../../src/main/workspace-tools'
+it('compares HEAD to the working copy without changing the index', async () => {
+  const path = 'a [1].txt'
+  await writeFile(join(cwd, path), 'base\n')
+  expect(await gitFileDiff(cwd, path)).toMatchObject({ before: null, after: 'base\n' })
+  await git('add', '-A')
+  await git('commit', '-m', 'base')
+  await writeFile(join(cwd, path), 'pending\n')
+  await git('add', '-A')
+  await writeFile(join(cwd, path), 'final\n')
+  const result = await gitFileDiff(cwd, path)
+  expect(result).toMatchObject({ before: 'base\n', after: 'final\n' })
+  expect(await git('show', ':' + path)).toBe('pending')
+})
+
+it('uses the original blob after a rename and distinguishes empty, deleted and binary files', async () => {
+  await writeFile(join(cwd, '原名.txt'), 'original')
+  await writeFile(join(cwd, 'empty'), '')
+  await git('add', '-A')
+  await git('commit', '-m', 'base')
+  await git('mv', '原名.txt', 'renamed.txt')
+  await writeFile(join(cwd, 'renamed.txt'), 'edited')
+  await rm(join(cwd, 'empty'))
+  await writeFile(join(cwd, 'binary'), Buffer.from([1, 0, 2]))
+  expect(await gitFileDiff(cwd, 'renamed.txt')).toEqual({ before: 'original', after: 'edited', originalPath: '原名.txt' })
+  expect(await gitFileDiff(cwd, 'empty')).toMatchObject({ before: '', after: null })
+  await expect(gitFileDiff(cwd, 'binary')).rejects.toThrow('UTF-8')
+  await expect(gitFileDiff(cwd, '../outside')).rejects.toThrow('失效')
+}, 15_000)
